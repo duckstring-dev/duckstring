@@ -44,6 +44,9 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install build
+      # The skill for coding agents (plans/agent-skill.md): built from this version's docs into the package, and as a
+      # zip for the GitHub Release.
+      - run: python scripts/build_skill.py --out src/duckstring/.agents/skills --zip "dist-skill/duckstring-skill-${GITHUB_REF_NAME#v}.zip"
       - run: python -m build
       # The Trickle wheel for the Duck image only (it's published by release-trickle.yml, not here), so the
       # image carries the engine this repo state builds and installs both from local files.
@@ -54,6 +57,7 @@ jobs:
           wheel=$(ls dist/*.whl)
           unzip -l "$wheel" | grep -q "duckstring/catchment/static/index.html" || { echo "wheel missing web UI"; exit 1; }
           unzip -l "$wheel" | grep -q "duckstring/catchment/schema/001_init.sql" || { echo "wheel missing schema"; exit 1; }
+          unzip -l "$wheel" | grep -q "duckstring/.agents/skills/duckstring/SKILL.md" || { echo "wheel missing the skill"; exit 1; }
           # The engine ships in duckstring-trickle; Duckstring keeps only the duckstring.trickle alias.
           if unzip -l "$wheel" | grep -q "duckstring/trickle/io.py"; then echo "wheel carries the Trickle engine"; exit 1; fi
           # Subpath hosting: the UI must reference its assets relatively, never origin-absolute.
@@ -72,6 +76,10 @@ jobs:
         with:
           name: dist-trickle
           path: dist-trickle/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-skill
+          path: dist-skill/
 
   publish:
     needs: build
@@ -158,6 +166,12 @@ jobs:
           test -s notes.md || { echo "CHANGELOG.md has no section for $v"; exit 1; }
           echo "final=true" >> "$GITHUB_OUTPUT"
       - if: steps.notes.outputs.final == 'true'
-        run: gh release create "$GITHUB_REF_NAME" --title "Duckstring ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-skill
+          path: dist-skill/
+      # The skill zip rides on the Release, so an agent can fetch the skill for the version it was told to use.
+      - if: steps.notes.outputs.final == 'true'
+        run: gh release create "$GITHUB_REF_NAME" dist-skill/*.zip --title "Duckstring ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag
         env:
           GH_TOKEN: ${{ github.token }}
