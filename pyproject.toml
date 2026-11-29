@@ -120,7 +120,7 @@ package-dir = { "" = "src" }
 
 [tool.setuptools.package-data]
 "duckstring.catchment" = ["static/**/*", "schema/*.sql"]
-"duckstring" = ["demo/**/*", "demo/**/.gitignore"]
+"duckstring" = ["demo/**/*", "demo/**/.gitignore", ".agents/skills/**/*"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
