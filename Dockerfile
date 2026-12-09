@@ -39,6 +39,8 @@ RUN useradd --create-home --uid 10001 duck
 # these files (duckstring.environments.duckstring_requirement), so it works for an unreleased build too.
 COPY dist/*.whl /opt/duckstring/
 
+# packages.txt lists what the image installed (name==version): an Edge's operator puts it in Edge storage as
+# images/{version}/packages.txt, so an App's environment overlay leaves those out (plans/edge-storage.md).
 # Installed with uv, hardlinked from a uv cache kept in the image (plans/pond-environments.md). The
 # installed files ARE the cache's files, so the cache adds almost nothing to the image, and a Pond
 # environment built when a Duck starts links Duckstring's dependencies from it instead of downloading them
@@ -46,6 +48,7 @@ COPY dist/*.whl /opt/duckstring/
 RUN pip install uv \
     && uv pip install --system /opt/duckstring/duckstring_trickle-*.whl \
         "$(ls /opt/duckstring/duckstring-[0-9]*.whl)[${EXTRAS}]" \
+    && uv pip list --system --format freeze > /opt/duckstring/packages.txt \
     && mkdir -p /var/lib/duckstring \
     && chown -R duck:duck /var/lib/duckstring
 

@@ -115,7 +115,7 @@ def test_app_config_validates_the_declaration(tmp_path):
     assert cfg == {"command": "run", "static": None, "memory": None, "idle_timeout_s": 5400, "state": "local",
                    "health": None, "strip_path": True, "download": None, "records": False, "media": False,
                    "migrate": None, "instances": 1, "min_instances": 0, "concurrency": 4, "connections": None,
-                   "stop_grace_s": 10, "scale": {}}
+                   "stop_grace_s": 10, "scale": {}, "edge": []}
     assert app_config({"pond": {"type": "app", "memory": "2GB"}, "app": {"command": "run"}})["memory"] == 2 * 10**9
     assert app_config({"pond": {"type": "app"}, "app": {"command": "run", "idle_timeout": "0"}})["idle_timeout_s"] == 0
     (tmp_path / "out").mkdir()

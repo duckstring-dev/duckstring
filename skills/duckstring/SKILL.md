@@ -137,6 +137,7 @@ Read [Ponds](references/concepts/ponds.md), [Ripples](references/concepts/ripple
   [`catchment`](references/reference/cli/catchment.md), [`duck`](references/reference/cli/duck.md),
   [`spout`](references/reference/cli/spout.md), [`secret`](references/reference/cli/secret.md),
   [`alert`](references/reference/cli/alert.md), [`app`](references/reference/cli/app.md),
+  [`edge`](references/reference/cli/edge.md),
   [`install`](references/reference/cli/install.md).
 - [HTTP API](references/reference/http_api.md), [formats](references/reference/formats.md),
   [environment variables](references/reference/environment.md).

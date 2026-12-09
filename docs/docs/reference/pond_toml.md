@@ -182,6 +182,7 @@ The Catchment serves the App at `/apps/{name}/v{major}/` on its own port, and `/
 | `concurrency` | integer | `4` | The requests and active WebSockets one instance takes at once. Routing and scaling are measured against it. |
 | `connections` | integer | `concurrency` | The PostgreSQL connections one instance may hold to its Records. |
 | `stop_grace` | string | `"10s"` | How long a stopping instance has to exit after `SIGTERM` before it's killed. |
+| `edge` | string or list | | The [Edges](cli/edge.md) the App is published to at each deploy, by name, so they can serve its static files and start its instances without the Catchment. See [Edge storage](formats.md#edge-storage). |
 
 The process gets these environment variables:
 

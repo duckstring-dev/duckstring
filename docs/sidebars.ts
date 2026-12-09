@@ -120,6 +120,7 @@ const sidebars: SidebarsConfig = {
             'reference/cli/secret',
             'reference/cli/alert',
             'reference/cli/app',
+            'reference/cli/edge',
             'reference/cli/install',
           ],
         },

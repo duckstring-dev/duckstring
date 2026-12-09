@@ -8,6 +8,7 @@ from . import catchment as catchment_cmd
 from . import data as data_cmd
 from . import duck as duck_cmd
 from . import duct as duct_cmd
+from . import edge as edge_cmd
 from . import pond as pond_cmd
 from . import puddle as puddle_cmd
 from . import refresh as refresh_cmd
@@ -91,6 +92,7 @@ app.add_typer(spout_cmd.app, name="spout")
 app.add_typer(secret_cmd.app, name="secret")
 app.add_typer(alert_cmd.app, name="alert")
 app.add_typer(app_cmd.app, name="app")
+app.add_typer(edge_cmd.app, name="edge")
 app.command("install")(install)
 
 

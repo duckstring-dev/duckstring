@@ -63,6 +63,7 @@ from ..flock import job_settings as flock_job_settings
 from ..keys import pond_key
 from ..trickle_io import first_row
 from . import app_scaling, providers
+from .edges import EdgesMixin
 from .puddles import PuddlesMixin
 from .taps import TapsMixin
 
@@ -407,7 +408,7 @@ def _draw_version_ok(version: str | None, major: int) -> bool:
         return False
 
 
-class Driver(TapsMixin, PuddlesMixin):
+class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
     def __init__(self, db, root, base_url: str | None, launcher, data_root: str | None = None):
         self.db = db
         self.root = root
@@ -488,6 +489,9 @@ class Driver(TapsMixin, PuddlesMixin):
         # Monotonic counter bumped on every state change — the UI long-polls /api/status against it, so
         # the display updates the instant the engine state moves rather than on a fixed timer.
         self.state_version = 0
+        # Edges (catchment/edges.py): App lines a deploy is publishing (the worker leaves them), and its wake-up.
+        self._edge_deploying: set[str] = set()
+        self._edge_wake = None
         # A counter that bumps ONLY when the published data / served catalog changes (a run publishes, a
         # deploy/reset/remove, a data-root switch) — NOT on every engine tick like state_version. The
         # serving connection cache keys on this so it stays warm across ticks instead of rebuilding (and,
@@ -1466,6 +1470,7 @@ class Driver(TapsMixin, PuddlesMixin):
             if meta.get("is_app"):
                 if self.on_app_stop is not None:
                     self.on_app_stop(key, "removed")
+                self.unpublish_app_edges(name, major, meta["pond_id"])  # off every Edge (plans/edge-storage.md)
                 from .app_supervisor import app_state_dir
 
                 shutil.rmtree(app_state_dir(Path(self.root), name, major), ignore_errors=True)
@@ -1481,7 +1486,7 @@ class Driver(TapsMixin, PuddlesMixin):
             # 3. Delete the pond(id)-keyed config + the pond selection row. Keep pond_version / ripple /
             #    ripple_run / pond_run / pond_version_schema / pond_name (the retained record).
             for tbl in ("pond_state", "pond_demand", "pond_open", "pond_refresh", "pond_tap", "pond_retry",
-                        "pond_window", "pond_spout", "pond_duck", "pond_to_pond", "pond_serve_override"):
+                        "pond_window", "pond_spout", "pond_duck", "pond_to_pond", "pond_serve_override", "app_edge"):
                 self.db.execute(f"DELETE FROM {tbl} WHERE pond_id = ?", (pond_id,))
             self.db.execute("DELETE FROM pond WHERE id = ?", (pond_id,))
             # 3b. --wipe: purge the deployment record + run history + {version}/ artifacts for this major,
@@ -2957,7 +2962,9 @@ class Driver(TapsMixin, PuddlesMixin):
                 "idle_timeout_s": cfg["idle_timeout_s"], "instance": instance,
                 # Its Records and Media (plans/records-and-media.md): declared, and the line's state once it has run.
                 "records": bool(cfg.get("records")), "media": bool(cfg.get("media")),
-                "data_state": data[2] if data else None}
+                "data_state": data[2] if data else None,
+                # What each Edge it selects holds (plans/edge-storage.md).
+                "edges": self.app_edges_status(key)}
 
     def _app_error(self, key: str) -> str | None:
         """Why an App failed, from its last instance (survives a restart with no extra state)."""

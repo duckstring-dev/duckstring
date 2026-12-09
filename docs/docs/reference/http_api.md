@@ -70,6 +70,9 @@ A connection test (`/spouts/test`, `/alerts/{name}/test`) that fails returns `20
 | GET | `/api/catchment/duck-pools` | read | Built-in and defined pools. |
 | POST | `/api/catchment/duck-pools` | full | Create or update a pool. |
 | DELETE | `/api/catchment/duck-pools/{name}` | full | Remove a pool. |
+| GET | `/api/catchment/edges` | read | Defined Edges, with storage credentials hidden. |
+| POST | `/api/catchment/edges` | full | Create or update an Edge. |
+| DELETE | `/api/catchment/edges/{name}` | full | Remove an Edge no App selects. |
 | GET | `/api/catchment/compute-defaults` | read | Catchment-wide compute defaults. |
 | GET | `/api/catchment/instance-types` | full | Machine types available on the Catchment's cloud: EC2 instance types, Azure VM sizes or Compute Engine machine types. |
 | POST | `/api/catchment/cloud/verify` | full | Check the cloud configuration. |

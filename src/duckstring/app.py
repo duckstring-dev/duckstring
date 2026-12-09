@@ -70,7 +70,7 @@ def app_config(info: dict, source_dir: Path | None = None) -> dict | None:
         raise ValueError("pond.toml [app] command: expected a command line")
     unknown = set(section) - {"command", "static", "idle_timeout", "state", "health", "strip_path", "download",
                               "records", "media", "migrate", "instances", "min_instances", "concurrency",
-                              "connections", "stop_grace", "scale"}
+                              "connections", "stop_grace", "scale", "edge"}
     if unknown:
         raise ValueError(f"pond.toml [app]: unknown {', '.join(sorted(unknown))}")
     static = section.get("static")
@@ -119,6 +119,7 @@ def app_config(info: dict, source_dir: Path | None = None) -> dict | None:
     health = section.get("health")
     if health is not None and (not isinstance(health, str) or not health.startswith("/")):
         raise ValueError('pond.toml [app] health: expected a path starting with "/"')
+    edges = _edges(section.get("edge"))
     from .core import parse_size
 
     try:
@@ -138,8 +139,23 @@ def app_config(info: dict, source_dir: Path | None = None) -> dict | None:
         "media": media,
         "migrate": migrate,
         "instances": instances,
+        # Edges (plans/edge-storage.md): defined on the Catchment, selected here by name.
+        "edge": edges,
         **scaling,
     }
+
+
+def _edges(value) -> list[str]:
+    """``[app] edge``: one Edge's name, or a list of them."""
+    if value is None:
+        return []
+    names = [value] if isinstance(value, str) else value
+    from .edge import NAME_RE
+
+    if not isinstance(names, list) or not names or any(
+            not isinstance(n, str) or not NAME_RE.fullmatch(n) for n in names):
+        raise ValueError('pond.toml [app] edge: expected an Edge\'s name, or a list of them, such as edge = "cdn"')
+    return list(dict.fromkeys(names))
 
 
 # Scaling (plans/app-scaling.md): the defaults of what `[app]` and `[app.scale]` leave out. An App deployed before

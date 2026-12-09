@@ -185,8 +185,12 @@ async def _lifespan(app: FastAPI):
         run_checkpoint_worker(app.state.root, app.state.state_backup, app.state.checkpoint_every)
     )
     # Renew the data-root writer lease so a live Catchment's ownership never lapses (external data root only).
+    # Edges (plans/edge-storage.md): publishes App builds an Edge doesn't hold as deployed, outside the Driver's lock.
+    from .edges import run_edge_worker
+
     tasks = [scheduler, poller, egress, alerts, checkpointer,
-             asyncio.create_task(run_app_supervisor(app.state.app_supervisor))]
+             asyncio.create_task(run_app_supervisor(app.state.app_supervisor)),
+             asyncio.create_task(run_edge_worker(driver, asyncio.Event()))]
     if app.state.data_lease is not None:
         from .data_lease import run_lease_renewer
 

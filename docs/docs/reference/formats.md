@@ -246,3 +246,50 @@ Sends an email to each comma-separated address.
 | `user` | `DUCKSTRING_SMTP_USER` | SMTP username. |
 | `password` | `DUCKSTRING_SMTP_PASSWORD` | SMTP password. |
 | `tls` | `DUCKSTRING_SMTP_TLS`, else on | STARTTLS. `0`, `false` or `no` turns it off. |
+
+## Edge storage
+
+What a Catchment writes to an [Edge](cli/edge.md)'s storage when it publishes an App, for whatever serves the Edge. Paths are relative to the storage URI given to `edge add`.
+
+```text
+apps/{name}/m{major}/
+  current.json                  the line's manifest, the only file that changes
+  builds/{version}-{hash}/
+    manifest.json
+    code.tar.gz                 the App's deployed files
+    static/...                  the [app] static directory, file for file
+    static.json                 an index of static/
+envs/{key}.tar.gz               Python environments, shared by Apps with the same lock
+images/{version}/packages.txt   what the Edge's image installs, for a Duckstring version
+```
+
+Each deploy of an App is a build, named by its version and a hash of its contents, so a redeploy of the same version makes a new build. Nothing in a build or in `envs/` is rewritten once written, so it can be cached indefinitely. A reader resolves a line through `current.json`, which is written after everything it names. The build before the current one, and any published in the last hour, are kept for requests and instances still using them; older builds are removed at the next publish.
+
+`manifest.json` and `current.json` are JSON objects. `current.json` is a copy of the current build's manifest, plus `deployed_at`.
+
+| Key | Description |
+|---|---|
+| `format` | `1`. |
+| `name`, `major`, `version` | The App line and the version deployed. |
+| `build` | The build's name, as in its folder. |
+| `published_at` | When the build was published, as a UTC ISO 8601 time. |
+| `duckstring`, `trickle` | The versions of Duckstring and its Trickle engine the Catchment runs, which the image must match. |
+| `python`, `platform` | The Edge's Python and platform the environment was built for. |
+| `code` | The path of `code.tar.gz`. |
+| `env` | The path of the App's environment in `envs/`, or `null` for an App without a `pyproject.toml`, which runs on the image's own environment. |
+| `static`, `static_index` | The paths of the static folder and `static.json`, or `null` without `[app] static`. |
+| `path` | The App's base path, `/apps/{name}/v{major}`. |
+| `app` | The App's `[app]` settings: `command`, `health`, `strip_path`, `idle_timeout_s`, `memory`, `state`, `records`, `media`, `instances`, `min_instances`, `concurrency` and `stop_grace_s`. |
+| `sources` | The App's Sources, as `{name: major}`. |
+
+`static.json` maps each file's path below `static/` to its `size` in bytes, `sha256` (usable as an ETag) and `type` (a media type guessed from its extension). A directory's path is answered with its `index.html`, as the Catchment does.
+
+An environment holds the packages the App's `uv.lock` installs, with Duckstring, built for the Edge's platform and meant to be put first on `PYTHONPATH` over the image's own environment. When `images/{version}/packages.txt` exists for the Catchment's Duckstring version, the packages it lists at the same version are left out. The official image writes this list at `/opt/duckstring/packages.txt`; an Edge's operator copies it into Edge storage.
+
+An instance starts from Edge storage alone, on an image with the Catchment's version of Duckstring (the official image has it):
+
+```bash
+python -m duckstring.edge.boot STORAGE NAME@MAJOR [--build BUILD] [--dir DIR] [--port PORT]
+```
+
+`STORAGE` is the storage URI, a directory or an `https://` URL that serves the storage's files. It unpacks the App's code and environment under `--dir` (default `/tmp/duckstring-app`), sets `PORT` (default `$PORT`, else `8080`), `DUCKSTRING_APP_PATH` and `DUCKSTRING_APP`, and runs `[app] command` in the code's directory.

@@ -11,11 +11,13 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from ...edge import app_edges
 from ...keys import pond_key
 from ...keys import version_key as _version_key
 from ...trickle_io import first_row
 from .. import auth
 from ..db import locked
+from ..edges import declared_sources, upload_builds
 
 router = APIRouter()
 
@@ -412,6 +414,7 @@ class _GitBody(BaseModel):
     repo_url: str
     force: bool = False
     replace_puddle: bool = False  # see deploy
+    edge_retry: bool = False  # see deploy
 
 
 @router.post("/deploy", dependencies=[auth.full])
@@ -430,6 +433,11 @@ async def deploy(request: Request):
     # environment builds and its code loads, so a failed deploy leaves the running version untouched.
     (root / "ponds").mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=root / "ponds"))
+    edge_manifests: dict[str, dict] = {}
+    edge_errors: dict[str, str] = {}
+    edge_missing: list[str] = []
+    driver = getattr(request.app.state, "driver", None)
+    key = None
     try:
         if "multipart/form-data" in ct:
             form = await request.form()
@@ -438,6 +446,7 @@ async def deploy(request: Request):
             kind = form.get("type", "pond")
             force = form.get("force") == "true"
             replace_puddle = form.get("replace_puddle") == "true"
+            edge_retry = form.get("edge_retry") == "true"
             archive_bytes = await form["pond"].read()
             try:
                 with zipfile.ZipFile(io.BytesIO(archive_bytes)) as zf:
@@ -448,6 +457,7 @@ async def deploy(request: Request):
             body = _GitBody(**(await request.json()))
             name, version, kind, force = body.name, body.version, body.type, body.force
             replace_puddle = body.replace_puddle
+            edge_retry = body.edge_retry
             shutil.rmtree(staging)  # git clone wants to create the directory itself
             try:
                 subprocess.run(["git", "clone", body.repo_url, str(staging)], check=True, capture_output=True)
@@ -470,7 +480,6 @@ async def deploy(request: Request):
                 f"{name} {version} is already deployed. Bump the version, or pass --force to replace it in place "
                 "(a running Duck keeps the code it loaded until it restarts)."))
         # A Puddle of this line (catchment/puddles.py) is replaced once the deployer confirms it (replace_puddle).
-        driver = getattr(request.app.state, "driver", None)
         key = pond_key(name, int(version.split(".")[0]))
         puddle = driver.puddle_status(key) if driver is not None else None
         if puddle is not None and not replace_puddle:
@@ -493,6 +502,21 @@ async def deploy(request: Request):
                 detail += f"\n\n{exc.detail}"
             raise HTTPException(status_code=422, detail=detail) from exc
 
+        # Edges (plans/edge-storage.md): the App's build goes to every Edge it selects before anything replaces the
+        # running version. A failed upload fails the deploy, unless it asked to retry in the background instead.
+        edge_names = app_edges(cfg["app"])
+        if edge_names and driver is not None:
+            edges, edge_missing = driver.edges_named(edge_names)
+            if edges:
+                driver._edge_deploying.add(key)
+                edge_manifests, edge_errors = await asyncio.to_thread(
+                    upload_builds, root, edges, name=name, major=int(version.split(".")[0]), version=version,
+                    source_dir=staging, app=cfg["app"], sources=declared_sources(cfg["sources"]))
+                if edge_errors and not edge_retry:
+                    raise HTTPException(status_code=502, detail="Publishing the App to its Edge failed (deploy with "
+                                        "--edge-retry to deploy anyway and retry in the background): " + "; ".join(
+                                            f"{e}: {msg}" for e, msg in edge_errors.items()))
+
         dest = root / "ponds" / name / version
         supervisor = getattr(request.app.state, "app_supervisor", None)
         if live and cfg["app"] is not None and supervisor is not None:
@@ -504,8 +528,24 @@ async def deploy(request: Request):
             shutil.rmtree(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         staging.rename(dest)
+    except BaseException:
+        if driver is not None:
+            driver._edge_deploying.discard(key)
+        raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+
+    try:
+        return await _register_and_finish(request, db, driver, root, name, version, kind, cfg, found, puddle, key,
+                                          compat, edge_manifests, edge_errors, edge_missing)
+    finally:
+        if driver is not None:
+            driver._edge_deploying.discard(key)
+
+
+async def _register_and_finish(request, db, driver, root, name, version, kind, cfg, found, puddle, key, compat,
+                               edge_manifests, edge_errors, edge_missing):
+    import asyncio
 
     # Discovery returns names for func and parents, the row shape dbt mode has always used.
     ripples = [{"func": r["name"], **r} for r in found["ripples"]]
@@ -520,8 +560,17 @@ async def deploy(request: Request):
     with locked(db):
         _store_column_lineage(db, name, version, found["lineage"])
 
+    edges: dict[str, str] = {}
     if driver is not None:
         driver.reload()
         # A fix redeploy auto-clears the failure on the deployed major line.
         driver.clear_on_redeploy(name, int(version.split(".")[0]))
-    return {"ok": True, "replaced_puddle": puddle is not None, "compat": compat}
+        if edge_manifests or edge_errors:
+            failed = await asyncio.to_thread(driver.point_app_edges, key, edge_manifests, edge_errors)
+            for e in edge_manifests:
+                edges[e] = f"retrying: {failed[e]}" if e in failed else edge_manifests[e]["build"]
+            for e, msg in edge_errors.items():
+                edges[e] = f"retrying: {msg}"
+        for e in edge_missing:
+            edges[e] = "not defined on this Catchment (duckstring edge add); published once it is"
+    return {"ok": True, "replaced_puddle": puddle is not None, "compat": compat, "edges": edges}

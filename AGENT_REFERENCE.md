@@ -174,6 +174,7 @@ src/duckstring/
     window.py              #   window add|ls|rm POND
     tap.py                 #   refresh tap add|ls|rm|rotate POND (an app's access point; prints the key once)
     app.py                 #   app instances|logs APP (an App's processes; see Apps)
+    edge.py                #   edge ls|add|rm (see Edges)
     control.py             #   wake/force/rebuild/repair/reset/wipe/sleep/kill/clear on any number of Ponds (control.select:
                            #   name or name@major, --all/--tree/--between/--downstream), plus reset-contract/failure-budget
     pond.py, deploy.py     #   pond init/demo/hydrate/run/deploy/remove/promote, and pond puddle … (cli/puddle.py)
@@ -187,8 +188,8 @@ src/duckstring/
     runs.py                #   runs [POND] (Run history, --ripples, --json)
     wait.py                #   --wait for refresh now/wake/force/rebuild/deploy (Waiter: exit 0/1/2), interactive():
                            #   without a TTY status prints once and one-shot commands wait instead of a Live view
-                           #   Top level (16): status runs query get refresh window control data pond catchment duck spout
-                           #   secret alert app install
+                           #   Top level (17): status runs query get refresh window control data pond catchment duck spout
+                           #   secret alert app edge install
   alerts/                  # Failure and freshness notifications
     event.py               #   AlertEvent (rendered and sanitised; never a traceback) + KNOWN_EVENTS/normalise_events
     base.py                #   Notifier protocol + get_notifier(uri) scheme registry + destination validation
@@ -340,6 +341,38 @@ An **App** is an Outlet that serves HTTP: `[pond] type = "app"` + `[app]` (`app.
 - **Surface**: `/api/status` per-Pond `is_app` and `app` (`path`, `deployed_at`, `idle_timeout_s`, the running `instance` with `active` requests and `idle_at` from `AppSupervisor.activity` via `Driver.app_activity`); `GET /api/ponds/{name}/app/instances` (read), `/app/logs` (full; `tail`/`offset`, `x-log-offset`), `POST /app/restart` (full: `Driver.prepare_app_restart` clears a failure or Kill, then `AppSupervisor.restart` stops with reason `restart` and starts one in a background task); CLI `duckstring app instances|logs [--follow]|restart`. Bulk Rebuild/Repair skip Apps. Not yet: the guide and recipes, remote compute.
 - **UI** (2026-11-07): the App node is rounder (radius 16), hides `serve`, shows its state (`appState`: failed/killed/starting/running/idle; rim brand cyan while serving) and data age instead of run counts, and an Open button where a Pond has its table button. `openApp` signs the new tab in by POSTing the UI's stored key to `/apps/_signin` from a form (a user gesture, so no popup block); without a stored key it opens the link. The Sidebar's `AppPanel`: version and deploy age, Open App, Sources with their ages, Instance, Refresh (incl. keyless Taps), Restart/Kill; Options trims to the immediate retry budget and Alerts. The bottom panel is `AppInstances` (instances, and the selected one's log, followed while running; logs full-only). Under a subpath host the sign-in page's absolute `/apps/` form action and cookie path don't fit; untested there (platform auth usually leaves the Catchment open).
 - Tests: `tests/test_app.py`.
+
+## Edges (`edge/`, `catchment/edges.py`, `cli/edge.py`, migration `044`; see `plans/edge-storage.md`)
+
+Seam 4 of Cloud's Edge model, built 2026-12-09 on branch `edge-storage`: an App's static files, code and environment
+published to Edge storage at deploy, so whatever serves an Edge can serve static files and start instances without the
+Catchment. Provider neutral (any `storage` URI); the App still runs on the Catchment too.
+- **Config**: `edge(name, storage, python, platform)` (defaults 3.13, `x86_64-manylinux_2_28`: the official image),
+  `edge ls|add|rm`, `GET/POST /api/catchment/edges`, `DELETE .../edges/{name}` (409 while selected). `add` probes
+  write/read/delete, deletes that Edge's `app_edge` rows and wakes the worker. `[app] edge` = a name or a list.
+- **Layout** (`edge/__init__.py`, documented in `formats.md#edge-storage`): `apps/{name}/m{major}/current.json` (the
+  manifest + `deployed_at`, written last), `builds/{version}-{hash12}/` (`manifest.json`, `code.tar.gz` deterministic,
+  `static/`, `static.json` index), `envs/{key}.tar.gz`, `images/{version}/packages.txt` (the Dockerfile writes it at
+  `/opt/duckstring/packages.txt`; the Edge operator copies it in). Builds are named by content because Apps redeploy
+  in place. `prune` keeps the current build, the newest other and any under `KEEP_FOR` (1 h).
+- **Overlay** (`edge/overlay.py`): `uv export --frozen` (no Duckstring/Trickle) → `uv pip install --target
+  --python-platform --python-version --no-deps`, then this Catchment's Duckstring and Trickle into the same target (so
+  they win), WHEEL tags checked against the platform, then what `packages.txt` lists at the same version removed by
+  `RECORD`. Keyed by pyproject, lock, python, platform, Duckstring requirement and the image list; cached in
+  `{root}/edge-envs/` (in `_REBUILT_DIRS`) and not re-uploaded when present. A `.python-version` other than the Edge's
+  is refused.
+- **Deploy** (`routes/deploy.py`): `upload_builds` after `_prepare`, before the swap; a failure is a 502 unless
+  `edge_retry` (`pond deploy --edge-retry`). `_register_and_finish` then `point_app_edges` (pointers, `app_edge` rows,
+  prune) and returns `edges`. `Driver._edge_deploying` keeps the worker off a line mid-deploy.
+- **Worker** (`run_edge_worker`, every 30 s or on `signal_edges`; `reconcile_edges` serialised by `_RECONCILING`,
+  outside the Driver lock): republishes a line whose `app_edge` row is missing, has another `deployed_at` or
+  Duckstring version, or an error; unpublishes Edges an App stopped selecting. `remove_pond` unpublishes (pointer
+  first). `/api/status` App entries carry `edges`.
+- **Boot** (`edge/boot.py`): `python -m duckstring.edge.boot STORAGE NAME@MAJOR [--build] [--dir] [--port]`, storage
+  a URI or an `https://` base; unpacks code and overlay, rewrites scripts' `#!`, sets `PYTHONPATH`, `PORT`,
+  `DUCKSTRING_APP_PATH`, `DUCKSTRING_APP` (`data_root` null until seam 3), `DUCKSTRING_APP_STATE`, and execs the
+  command. Not yet: seams 1 to 3 (serving Edges from the Catchment, the copy, the handle's data location).
+- Tests: `tests/test_edge.py` (incl. a real uv overlay build and the boot as a subprocess).
 
 ## App scaling (`app_agent.py`, `tunnel.py`, `catchment/tunnels.py`, `catchment/app_scaling.py`; migrations `042`/`043`; see `plans/app-scaling.md`)
 
