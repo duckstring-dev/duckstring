@@ -174,6 +174,7 @@ class Agent:
         loop = asyncio.get_running_loop()
         self.config = loop.create_future()
         self.stop_requested = asyncio.Event()
+        self._save_lock = asyncio.Lock()
         for sig in (signal.SIGTERM, signal.SIGINT):
             try:
                 loop.add_signal_handler(sig, self.stop_requested.set)
@@ -189,7 +190,17 @@ class Agent:
             python = await self._environment()
             if python is None:
                 return 1
-            code = await self._serve(config, python)
+            if config.get("state") and not await self._restore_state(config):
+                return 1
+            saver = asyncio.ensure_future(self._save_periodically(config, python)) if config.get("state") else None
+            try:
+                code = await self._serve(config, python)
+            finally:
+                if saver is not None:
+                    saver.cancel()
+                    await asyncio.gather(saver, return_exceptions=True)
+            if config.get("state"):
+                await self._save_state(config, python, stopping=True)
         finally:
             heartbeat.cancel()
             await self._flush_log()
@@ -199,6 +210,53 @@ class Agent:
             await asyncio.gather(tunnel, heartbeat, return_exceptions=True)
         # Stopped as asked: a clean exit, whatever signal ended the App. On its own: the App's code (0 to 255).
         return 0 if self.stop_requested.is_set() else (code if 0 <= code <= 255 else 1)
+
+    # ─── its state directory, kept in the data root (app_state.py) ──────────────────
+
+    def _state_store(self, config: dict):
+        from .app_state import state_store
+
+        return state_store(config["state"]["data_root"], self.name, self.major)
+
+    async def _restore_state(self, config: dict) -> bool:
+        from .app_state import StateError, restore
+
+        try:
+            generation = await asyncio.to_thread(restore, self._state_store(config), self.runtime / "state")
+        except (StateError, OSError) as exc:
+            log.error("restoring the App's state failed: %s", exc)
+            self._log_buffer.append(f"[duckstring] restoring the App's state failed: {exc}\n")
+            await self.control({"type": "failed", "error": f"Restoring the App's state failed: {exc}"[:500]})
+            return False
+        if generation is not None:
+            self._log_buffer.append(f"[duckstring] restored the App's state (generation {generation})\n")
+        return True
+
+    async def _save_state(self, config: dict, python: Path, stopping: bool = False) -> None:
+        """Save the state directory to the data root: as the App stops (the Catchment waits for it), or while it
+        runs, every ``[app] save_state_every`` (which needs ``download``: a copy of files in use isn't consistent)."""
+        from .app_state import SAVE_TIMEOUT_S, StateError, save
+
+        async with self._save_lock:
+            if stopping:
+                await self.control({"type": "saving", "timeout": SAVE_TIMEOUT_S + 30})
+            env = self._app_env(config, python)
+            try:
+                generation = await asyncio.to_thread(
+                    save, self._state_store(config), self.runtime / "state",
+                    download=config["state"].get("download"), cwd=self.source_dir, env=env)
+                self._log_buffer.append(f"[duckstring] saved the App's state (generation {generation})\n")
+            except (StateError, OSError) as exc:
+                log.error("saving the App's state failed: %s", exc)
+                self._log_buffer.append(f"[duckstring] saving the App's state failed: {exc}\n")
+
+    async def _save_periodically(self, config: dict, python: Path) -> None:
+        every = config["state"].get("every_s")
+        if not every or not config["state"].get("download"):
+            return
+        while True:
+            await asyncio.sleep(float(every))
+            await self._save_state(config, python)
 
     async def _wait(self, fut):
         """``fut``'s result, or ``None`` once a stop is asked for first."""
@@ -229,6 +287,9 @@ class Agent:
         env["PATH"] = str(Path(python).parent) + os.pathsep + env.get("PATH", "")
         env["PORT"] = str(self.port)
         env["PYTHONUNBUFFERED"] = "1"
+        if config.get("state"):
+            (self.runtime / "state").mkdir(parents=True, exist_ok=True)
+            env["DUCKSTRING_APP_STATE"] = str(self.runtime / "state")
         ca = config.get("records_ca")
         if ca and env.get(RECORDS_ENV):
             path = self.runtime / "records-ca.pem"

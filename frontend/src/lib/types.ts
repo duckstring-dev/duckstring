@@ -20,6 +20,7 @@ export interface Pond {
   isPuddle: boolean; // a Puddle node (also a Draw): a Source read from another Catchment as a Puddle
   dbt: boolean; // a dbt-mode Pond — its Ripples are dbt models (no @ripple code)
   isApp: boolean; // an App: an Outlet that serves HTTP from the Catchment (plans/apps.md)
+  isCopy?: boolean; // an Edge App's copy of a Source in Edge storage (plans/edge-apps.md)
   sources: PondId[];
   // Declared external sources ([pond] external): drawn as nodes feeding it. `app:name@major` is an App line's data.
   external: string[];

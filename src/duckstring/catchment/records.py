@@ -56,6 +56,17 @@ MAX_CONNECTIONS = 50  # the fewest a managed PostgreSQL allows; more with more m
 CONNECTION_MEMORY = 10 * 2**20  # what a connection may take, idle overhead and a query's work_mem
 
 
+def memory_settings(memory: int) -> dict[str, int]:
+    """A managed PostgreSQL's memory settings, in bytes, for the memory set aside for it (lean-catchment part 5): a
+    quarter for ``shared_buffers``, and ``work_mem`` sized so every allowed connection can run a query with two
+    sorts or hashes in what remains (at most 64 MB; about 4 MB from the default 512 MB up, 1 MB at 128 MB, where a
+    fixed 4 MB could have asked for 200 MB)."""
+    shared = max(16 * 2**20, memory // 4)
+    work = (memory - shared) // (2 * max_connections_for(memory))
+    return {"shared_buffers": shared, "work_mem": min(max(work, 64 * 2**10), 64 * 2**20),
+            "maintenance_work_mem": max(16 * 2**20, memory // 16), "effective_cache_size": memory}
+
+
 def max_connections_for(memory: int) -> int:
     """A managed PostgreSQL's ``max_connections`` for its memory (plans/app-scaling.md): one per
     ``CONNECTION_MEMORY``, from ``MAX_CONNECTIONS`` up to 1000."""
@@ -91,12 +102,17 @@ class Endpoint:
     admin_password: str
     sslmode: str | None = None
     managed: bool = True
+    # An external server's channel_binding (libpq): ``require`` ties the scram sign-in to the server's TLS
+    # certificate, so a man in the middle is caught without a CA to hand out.
+    channel_binding: str | None = None
 
     def conninfo(self, user: str | None = None, database: str | None = None) -> str:
         parts = [f"host={self.host}", f"port={self.port}", f"dbname={database or self.database}",
                  f"user={user or self.admin_user}", "connect_timeout=10"]
         if self.sslmode:
             parts.append(f"sslmode={self.sslmode}")
+        if self.channel_binding:
+            parts.append(f"channel_binding={self.channel_binding}")
         return " ".join(parts)
 
 
@@ -186,7 +202,7 @@ def parse_external(uri: str) -> Endpoint:
     query = {k: v[-1] for k, v in parse_qs(parts.query).items()}
     database = unquote(parts.path.lstrip("/")) or "postgres"
     return Endpoint(parts.hostname, parts.port or 5432, database, user, password,
-                    sslmode=query.get("sslmode"), managed=False)
+                    sslmode=query.get("sslmode"), managed=False, channel_binding=query.get("channel_binding"))
 
 
 class ManagedPostgres:
@@ -288,9 +304,7 @@ class ManagedPostgres:
         settings = {
             "port": str(port), "listen_addresses": listen, "unix_socket_directories": "",
             "max_connections": str(max_connections_for(memory)),
-            "shared_buffers": kb(max(16 * 2**20, memory // 4)),
-            "work_mem": "4MB", "maintenance_work_mem": kb(max(16 * 2**20, memory // 16)),
-            "effective_cache_size": kb(memory),
+            **{k: kb(v) for k, v in memory_settings(memory).items()},
             "logging_collector": "off",
         }
         if tls is not None:
@@ -839,10 +853,11 @@ class Records:
         ``start=False`` it is built from the settings, never starting anything. ``remote``: for something on
         another machine, at the managed PostgreSQL's reachable address and over TLS (``sslmode=require``);
         ``verify`` checks the server too (``verify-full``: against :meth:`remote_ca`, which the caller adds as
-        ``sslrootcert``, or for an operator's certificate the system's roots)."""
+        ``sslrootcert``, or for an operator's certificate the system's roots). An external server is reached as its
+        URI says (its ``sslmode`` and ``channel_binding``), at ``records_host`` when that is set and ``remote``."""
         endpoint = (self._known_endpoint() if not start else None) or self.ensure()
         sslmode = endpoint.sslmode
-        extra = ""
+        extra = f"&channel_binding={endpoint.channel_binding}" if endpoint.channel_binding else ""
         if remote and endpoint.managed:
             if is_loopback(self.listen):
                 raise RecordsError("Records' PostgreSQL listens on this machine only: set `duckstring catchment "
@@ -850,7 +865,12 @@ class Records:
             host, sslmode = host or self.host, ("verify-full" if verify else "require")
             if verify and self._operator_certificate():  # else the caller trusts remote_ca()
                 extra = "&sslrootcert=system"
-        query = f"?sslmode={sslmode}{extra}" if sslmode else ""
+        elif remote:
+            host = host or self._setting(HOST_SETTING)
+        if sslmode:
+            query = f"?sslmode={sslmode}{extra}"
+        else:
+            query = f"?{extra[1:]}" if extra else ""
         return (f"postgresql://{role}:{self.password(role)}@{host or endpoint.host}:{endpoint.port}/"
                 f"{endpoint.database}{query}")
 

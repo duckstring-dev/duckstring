@@ -19,7 +19,7 @@ SETTING = "media"  # "local" (default) or an object-store URI
 CHUNK = 1 << 20
 
 
-class MediaError(Exception):
+class MediaError(ValueError):
     pass
 
 
@@ -114,6 +114,23 @@ class Media:
         if isinstance(base, Path):
             return str(base / line)
         return base.uri(*line.split("/"))
+
+    def link_key(self, name: str, major: int) -> str:
+        """The key the line's Media links are signed with (``duckstring.app.media_link``): derived from the
+        Catchment's internal token, so nothing is stored and every instance of the line, here or at an Edge, signs
+        alike. **Never log it.**"""
+        import base64
+        import hashlib
+        import hmac
+
+        from .auth import ensure_duck_token
+        from .db import locked
+
+        self._line(name, major)
+        with locked(self.db):
+            token = ensure_duck_token(self.db)
+        mac = hmac.new(token.encode(), f"media-link:{name}@{int(major)}".encode(), hashlib.sha256).digest()
+        return base64.urlsafe_b64encode(mac).rstrip(b"=").decode()
 
     def ensure_line(self, name: str, major: int) -> None:
         base = self._base()

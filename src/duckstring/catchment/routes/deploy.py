@@ -11,7 +11,6 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from ...edge import app_edges
 from ...keys import pond_key
 from ...keys import version_key as _version_key
 from ...trickle_io import first_row
@@ -121,7 +120,7 @@ def _pond_config(toml_path: Path) -> dict:
     are operational config managed via `duckstring window`, not declared at deploy time.)"""
     cfg = {"sources": {}, "immediate_retries": DEFAULT_IMMEDIATE_RETRIES, "source_retries": 0, "kind": None,
            "dbt_project": None, "duck_pool": None, "flock_mode": None, "flock_engine": None, "oom_policy": None,
-           "flock_accept": None, "app": None, "external": None}
+           "flock_accept": None, "app": None, "external": None, "secrets": None}
     if not toml_path.exists():
         return cfg
     info = _read_toml(toml_path.read_text(encoding="utf-8"))
@@ -138,6 +137,7 @@ def _pond_config(toml_path: Path) -> dict:
     # and may not exist yet — resolution falls back to the Catchment Duck, keeping pond.toml portable).
     cfg["duck_pool"] = pond.get("duck")  # pool name | 'catchment' | None
     cfg["external"] = _external(pond.get("external"))
+    cfg["secrets"] = _secrets(pond.get("secrets"))
     flock = info.get("flock", {})
     cfg["flock_mode"] = _validate_choice(flock.get("mode"), ("off", "upgrade", "always"), "[flock] mode")
     cfg["flock_engine"] = flock.get("engine")
@@ -162,6 +162,26 @@ def _pond_config(toml_path: Path) -> dict:
             raise ValueError(f"an App serves HTTP and has no Ripples: remove {entry}, [ripples], [static] and "
                              "dbt_project from it, or make it a Pond")
     return cfg
+
+
+def _secrets(value) -> list[str] | None:
+    """``[pond] secrets``: the names of the secrets the Pond reads, set in its Duck's environment (or an App
+    instance's) from the Catchment's secret store, else the Catchment's own environment, at each Run."""
+    if value is None:
+        return None
+    import re
+
+    if not isinstance(value, list) or any(not isinstance(v, str) for v in value):
+        raise ValueError('pond.toml [pond] secrets: expected a list of names, such as ["SHOP_DATABASE_URL"]')
+    bad = [v for v in value if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", v)]
+    if bad:
+        raise ValueError(f"pond.toml [pond] secrets: {', '.join(map(repr, bad))} isn't a secret name "
+                         "(letters, digits and underscores, not starting with a digit)")
+    reserved = [v for v in value if v.upper().startswith("DUCKSTRING_")]
+    if reserved:
+        raise ValueError(f"pond.toml [pond] secrets: {', '.join(reserved)}: names starting DUCKSTRING_ are "
+                         "Duckstring's own settings")
+    return list(dict.fromkeys(value)) or None
 
 
 def _external(value) -> list[str] | None:
@@ -290,6 +310,7 @@ def _register(db, name, version, kind, source_path, cfg, ripples) -> None:
     deployed_at = datetime.now(timezone.utc).isoformat()
     app_json = json.dumps(cfg["app"]) if cfg.get("app") is not None else None
     external_json = json.dumps(cfg["external"]) if cfg.get("external") else None
+    secrets_json = json.dumps(cfg["secrets"]) if cfg.get("secrets") else None
     with db:
         db.execute("INSERT OR IGNORE INTO pond_name (name, kind) VALUES (?, ?)", (name, kind))
         db.execute("UPDATE pond_name SET kind = ? WHERE name = ?", (kind, name))
@@ -319,21 +340,22 @@ def _register(db, name, version, kind, source_path, cfg, ripples) -> None:
             db.execute(
                 "UPDATE pond_version SET source_path = ?, major = ?, immediate_retries = ?, "
                 "source_retries = ?, deployed_at = ?, duck_pool = ?, flock_mode = ?, flock_engine = ?, "
-                "oom_policy = ?, flock_accept = ?, dbt = ?, app = ?, external = ? WHERE id = ?",
+                "oom_policy = ?, flock_accept = ?, dbt = ?, app = ?, external = ?, secrets = ? WHERE id = ?",
                 (source_path, major, cfg["immediate_retries"], cfg["source_retries"], deployed_at,
                  cfg.get("duck_pool"), cfg.get("flock_mode"), cfg.get("flock_engine"),
                  cfg.get("oom_policy"), cfg.get("flock_accept"), int(bool(cfg.get("dbt_project"))),
-                 app_json, external_json, pv_id),
+                 app_json, external_json, secrets_json, pv_id),
             )
         else:
             db.execute(
                 "INSERT INTO pond_version (pond_name_id, version, major, source_path, "
                 "immediate_retries, source_retries, deployed_at, duck_pool, flock_mode, flock_engine, "
-                "oom_policy, flock_accept, dbt, app, external) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "oom_policy, flock_accept, dbt, app, external, secrets) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (pn_id, version, major, source_path, cfg["immediate_retries"], cfg["source_retries"],
                  deployed_at, cfg.get("duck_pool"), cfg.get("flock_mode"), cfg.get("flock_engine"),
                  cfg.get("oom_policy"), cfg.get("flock_accept"), int(bool(cfg.get("dbt_project"))), app_json,
-                 external_json),
+                 external_json, secrets_json),
             )
             (pv_id,) = first_row(db.execute(
                 "SELECT id FROM pond_version WHERE pond_name_id = ? AND version = ?", (pn_id, version)
@@ -435,7 +457,6 @@ async def deploy(request: Request):
     staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=root / "ponds"))
     edge_manifests: dict[str, dict] = {}
     edge_errors: dict[str, str] = {}
-    edge_missing: list[str] = []
     driver = getattr(request.app.state, "driver", None)
     key = None
     try:
@@ -502,11 +523,10 @@ async def deploy(request: Request):
                 detail += f"\n\n{exc.detail}"
             raise HTTPException(status_code=422, detail=detail) from exc
 
-        # Edges (plans/edge-storage.md): the App's build goes to every Edge it selects before anything replaces the
-        # running version. A failed upload fails the deploy, unless it asked to retry in the background instead.
-        edge_names = app_edges(cfg["app"])
-        if edge_names and driver is not None:
-            edges, edge_missing = driver.edges_named(edge_names)
+        # Edges (plans/edge-storage.md): the App's build goes to every Edge the Catchment defines before anything
+        # replaces the running version. A failed upload fails the deploy, unless it asked to retry in the background.
+        if cfg["app"] is not None and driver is not None:
+            edges = driver.list_edges(redact=False)
             if edges:
                 driver._edge_deploying.add(key)
                 edge_manifests, edge_errors = await asyncio.to_thread(
@@ -537,14 +557,14 @@ async def deploy(request: Request):
 
     try:
         return await _register_and_finish(request, db, driver, root, name, version, kind, cfg, found, puddle, key,
-                                          compat, edge_manifests, edge_errors, edge_missing)
+                                          compat, edge_manifests, edge_errors)
     finally:
         if driver is not None:
             driver._edge_deploying.discard(key)
 
 
 async def _register_and_finish(request, db, driver, root, name, version, kind, cfg, found, puddle, key, compat,
-                               edge_manifests, edge_errors, edge_missing):
+                               edge_manifests, edge_errors):
     import asyncio
 
     # Discovery returns names for func and parents, the row shape dbt mode has always used.
@@ -571,6 +591,7 @@ async def _register_and_finish(request, db, driver, root, name, version, kind, c
                 edges[e] = f"retrying: {failed[e]}" if e in failed else edge_manifests[e]["build"]
             for e, msg in edge_errors.items():
                 edges[e] = f"retrying: {msg}"
-        for e in edge_missing:
-            edges[e] = "not defined on this Catchment (duckstring edge add); published once it is"
-    return {"ok": True, "replaced_puddle": puddle is not None, "compat": compat, "edges": edges}
+    # Declared secrets set nowhere yet: named, never refused (the Ripple reading one fails until it is set).
+    secrets_missing = driver.secrets_missing(key) if driver is not None else []
+    return {"ok": True, "replaced_puddle": puddle is not None, "compat": compat, "edges": edges,
+            "secrets_missing": secrets_missing}

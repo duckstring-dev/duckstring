@@ -28,7 +28,15 @@ import urllib.request
 
 from ..keys import split_pond_key, worker_module
 from .containerapps_launcher import _resource_part
-from .vm_boot import REMOTE_ROOT, WATCH_POLL_S, boot_script, default_pip_spec, delete_when_stopped, vm_name
+from .vm_boot import (
+    REMOTE_ROOT,
+    WATCH_POLL_S,
+    boot_script,
+    default_pip_spec,
+    delete_when_stopped,
+    spot_requested,
+    vm_name,
+)
 
 log = logging.getLogger("duckstring.azurevm")
 
@@ -87,6 +95,7 @@ class AzureVmLauncher:
         self.assign_public_ip = assign_public_ip or env("DUCKSTRING_AZUREVM_ASSIGN_PUBLIC_IP") or "true"
         self.pip_spec = pip_spec or env("DUCKSTRING_AZUREVM_PIP_SPEC") or default_pip_spec("azure")
         self.disk_gb = disk_gb or (int(env("DUCKSTRING_AZUREVM_DISK_GB")) if env("DUCKSTRING_AZUREVM_DISK_GB") else None)
+        self.spot = env("DUCKSTRING_AZUREVM_SPOT")  # a spawn's deploy config "spot" overrides it
         # Tags this Catchment's Duck VMs, so a sweep never touches another Catchment's in a shared group.
         self.catchment_tag = hashlib.sha256(f"duckstring:{token}".encode()).hexdigest()[:16]
         self._credential = credential
@@ -97,6 +106,7 @@ class AzureVmLauncher:
         self._pending: dict[str, tuple] = {}
         self._launch_errors: dict[str, str] = {}
         self._swept: set[tuple[str, str]] = set()
+        self._spot_vms: set[str] = set()  # pond keys whose VM is a Spot VM
 
     @property
     def remote_base_url(self) -> str | None:
@@ -148,7 +158,7 @@ class AzureVmLauncher:
         if disk_gb:
             os_disk["diskSizeGB"] = int(disk_gb)
         script = boot_script(args, dc.get("pip_spec") or self.pip_spec)
-        return {
+        body: dict = {
             "location": dc.get("location") or self.location,
             "identity": {"type": "UserAssigned", "userAssignedIdentities": {identity: {}}},
             "tags": {"duckstring": role, "duckstring-catchment": self.catchment_tag},
@@ -169,6 +179,13 @@ class AzureVmLauncher:
                 "diagnosticsProfile": {"bootDiagnostics": {"enabled": True}},  # managed storage: the serial log
             },
         }
+        if spot_requested(dc, self.spot):
+            # Deallocated, not deleted, when Azure evicts it: a Duck VM never deallocates itself (its clean exit
+            # only stops it), so ``preempted`` can read the eviction from the power state. A price cap of -1 is
+            # the on-demand price: evicted for capacity only.
+            body["properties"].update({"priority": "Spot", "evictionPolicy": "Deallocate",
+                                       "billingProfile": {"maxPrice": -1}})
+        return body
 
     def start_vm(self, name: str, dc: dict, size: str, args: list[str], role: str = "duck") -> tuple[str, str, str]:
         """Create a VM running ``python -m <args>`` (the create is accepted at once; the VM boots in minutes)."""
@@ -191,6 +208,22 @@ class AzureVmLauncher:
             if (status.code or "").startswith("PowerState/"):
                 return status.code
         return None
+
+    def spot_for(self, duck: dict | None) -> bool:
+        """Whether a spawn for ``duck`` asks for Spot capacity."""
+        pool = (duck or {}).get("pool") or {}
+        return spot_requested((duck or {}).get("deploy_config") or pool.get("deploy_config"), self.spot)
+
+    def vm_preempted(self, address: tuple[str, str, str]) -> bool:
+        """Whether Azure evicted the VM. Read from the power state: a Duck VM never deallocates itself, so a
+        deallocated one was evicted (a heuristic: an operator deallocating it by hand reads the same)."""
+        return self.vm_state(address) == "PowerState/deallocated"
+
+    def preempted(self, pond_key: str) -> bool:
+        """Whether this Duck's VM was evicted (the liveness sweep asks before failing a dead or silent Duck). Only a
+        Spot VM counts: the record keeps whether the spawn asked for one."""
+        address = self._vms.get(pond_key)
+        return address is not None and pond_key in self._spot_vms and self.vm_preempted(address)
 
     def vm_live(self, address: tuple[str, str, str]) -> bool:
         return self.vm_state(address) not in (*_STOPPED, "gone")
@@ -259,6 +292,10 @@ class AzureVmLauncher:
             return
         self._launch_errors.pop(pond_key, None)
         self._vms[pond_key] = address
+        if spot_requested(dc, self.spot):
+            self._spot_vms.add(pond_key)
+        else:
+            self._spot_vms.discard(pond_key)
         log.info("azurevm: creating %s (%s) for %s", address[2], size, pond_key)
 
     def launch_error(self, pond_key: str) -> str | None:

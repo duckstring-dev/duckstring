@@ -4,6 +4,9 @@ their Ponds to draw. Each drawn Pond becomes a local Pond Draw (real identity ro
 A duct carries the upstream's URL + auth headers (forwarded from the CLI's registration on
 ``duct create``). The poller (see ``app.py``) uses them to dial the upstream; the auth is never
 returned to a client (``list_ducts`` redacts it).
+
+An Edge Duct (``kind: edge``, plans/edge-shares.md) draws from an Edge Share: its ``remote_url`` is the
+Share's storage URI, read directly; it holds no connection to the source Catchment.
 """
 
 from __future__ import annotations
@@ -26,14 +29,30 @@ class _CreateDuctBody(BaseModel):
     remote_url: str
     auth_headers: dict[str, str] | None = None
     upstream_id: str | None = None
+    kind: str = "catchment"           # "edge": remote_url is an Edge Share's storage URI
+    request_url: str | None = None    # an Edge Duct's address for requests (the source Catchment, or a relay)
+    request_key: str | None = None    # the ${secret:}/${env:} reference sent with them
 
 
 @router.post("/duct", dependencies=[auth.full])
 def create_duct(body: _CreateDuctBody, request: Request):
-    """Register (or update) a conduit from an upstream Catchment."""
-    _driver(request).create_duct(
-        body.origin, body.remote_url.rstrip("/"), body.auth_headers, body.upstream_id
-    )
+    """Register (or update) a conduit from an upstream Catchment, or from an Edge Share."""
+    try:
+        _driver(request).create_duct(
+            body.origin, body.remote_url.rstrip("/"), body.auth_headers, body.upstream_id, kind=body.kind,
+            request_url=body.request_url, request_key=body.request_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {"ok": True}
+
+
+@router.post("/duct/{origin}/check", dependencies=[auth.full])
+def check_duct(origin: str, request: Request):
+    """Read an Edge Duct's Share now rather than at its next idle check: for a notification that the Share has
+    been delivered (an object store's write event, or a hosting platform)."""
+    if not _driver(request).check_duct(origin):
+        raise HTTPException(status_code=404, detail=f"No duct from '{origin}'")
     return {"ok": True}
 
 
@@ -55,6 +74,14 @@ def _upstream_version(driver, origin: str, pond: str, major: int) -> str | None:
     target = next((d for d in driver.duct_targets() if d["origin"] == origin), None)
     if target is None:
         return None
+    if target.get("kind") == "edge":
+        from ...edge.share import line_freshness
+        from ...storage import get_storage
+
+        try:
+            return (line_freshness(get_storage(target["remote_url"]), pond, major) or {}).get("version")
+        except Exception:  # noqa: BLE001 - the poller fills it in later
+            return None
     try:
         resp = httpx.get(f"{target['remote_url']}/api/status", headers=target["auth"],
                          timeout=httpx.Timeout(10.0, connect=5.0))
@@ -102,6 +129,8 @@ async def sync_duct(origin: str, request: Request):
     target = next((d for d in driver.duct_targets() if d["origin"] == origin), None)
     if target is None:
         raise HTTPException(status_code=404, detail=f"No duct from '{origin}'")
+    if target.get("kind") == "edge":
+        return _sync_edge(driver, origin, target)
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=5.0)) as client:
             resp = await client.get(f"{target['remote_url']}/api/status", headers=target["auth"])
@@ -117,4 +146,32 @@ async def sync_duct(origin: str, request: Request):
             added.append(f"{p['name']}@{p['major']}")
         except ValueError:
             continue  # a local Pond of that name@major already exists — skip it
+    return {"ok": True, "added": added}
+
+
+def _sync_edge(driver, origin: str, target: dict) -> dict:
+    """Draw every line an Edge Share's ``share.json`` lists."""
+    from ...edge.share import line_freshness, manifest
+    from ...keys import split_pond_key
+    from ...storage import get_storage
+
+    try:
+        share = get_storage(target["remote_url"])
+        found = manifest(share)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Could not read the Edge Share '{origin}': {exc}") from None
+    if found is None:
+        raise HTTPException(status_code=502, detail=f"'{origin}' holds no Edge Share (no share.json)")
+    added = []
+    for line in found.get("lines") or []:
+        name, major = split_pond_key(line)
+        try:
+            version = (line_freshness(share, name, major) or {}).get("version")
+        except Exception:  # noqa: BLE001
+            version = None
+        try:
+            driver.add_duct_pond(origin, name, major, version=version)
+            added.append(line)
+        except ValueError:
+            continue  # a local Pond of that name@major already exists: skip it
     return {"ok": True, "added": added}

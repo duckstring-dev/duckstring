@@ -63,6 +63,8 @@ def test_ensure_registers_task_def_and_runs_task(tmp_path):
     assert len(ecs.registered) == 1
     td = ecs.registered[0]
     assert td["containerDefinitions"][0]["image"] == "ghcr.io/x/duckstring:latest"
+    # An init as PID 1, so the Duck ends on the SIGTERM a stop sends.
+    assert td["containerDefinitions"][0]["linuxParameters"] == {"initProcessEnabled": True}
     assert td["executionRoleArn"] == "arn:role/exec" and td["taskRoleArn"] == "arn:role/task"
     assert len(ecs.ran) == 1
     run = ecs.ran[0]

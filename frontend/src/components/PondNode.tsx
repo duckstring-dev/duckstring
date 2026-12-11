@@ -70,9 +70,13 @@ export const PondNode = memo(function PondNode({ data }: NodeProps) {
   const radius = pond.isApp ? 16 : 10;
   const isSelected = selectedPondId === pondId;
   // A Spout's pond name is "{source}#{spout}" — show just the spout part on the node.
-  const displayName = pond.isSpout ? pond.name.split('#').slice(1).join('#') || pond.name : pond.name;
-  // Draws and Spouts both cross the Catchment boundary → dashed (ingress vs egress).
-  const boundary = pond.isDraw || pond.isSpout;
+  // An Edge copy's is "{app}:{edge}:{source}": show the Source it copies and the Edge it copies to.
+  const copyParts = pond.isCopy ? pond.name.split(':') : null;
+  const displayName = pond.isSpout
+    ? pond.name.split('#').slice(1).join('#') || pond.name
+    : copyParts && copyParts.length >= 3 ? `${copyParts.slice(2).join(':')} → ${copyParts[1]}` : pond.name;
+  // Draws, Spouts and Edge copies all cross the Catchment boundary → dashed.
+  const boundary = pond.isDraw || pond.isSpout || !!pond.isCopy;
   // In selector mode, a selected Pond keeps a bright cyan ring through BOTH phases — so during
   // "choose actions" the operator can still see exactly which Ponds the actions will hit. Clicking
   // toggles the scope only in the select phase; in the ops phase a canvas click is inert.
@@ -186,9 +190,9 @@ export const PondNode = memo(function PondNode({ data }: NodeProps) {
               {collapsed ? '▸' : '▾'}
             </span>
           )}
-          {(pond.isDraw || pond.isSpout) && (
+          {(pond.isDraw || pond.isSpout || pond.isCopy) && (
             <span style={{ fontSize: 10, fontWeight: 700, color: borderColor, letterSpacing: '0.06em', flexShrink: 0 }}>
-              {pond.isPuddle ? '[PUDDLE]' : pond.isDraw ? '[DRAW]' : '[SPOUT]'}
+              {pond.isPuddle ? '[PUDDLE]' : pond.isDraw ? '[DRAW]' : pond.isCopy ? '[EDGE]' : '[SPOUT]'}
             </span>
           )}
           {pond.dbt && <DbtIcon size={15} />}

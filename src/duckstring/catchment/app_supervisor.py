@@ -49,6 +49,7 @@ log = logging.getLogger(__name__)
 
 DEFAULT_START_TIMEOUT_S = 60.0
 STOP_GRACE_S = 10.0
+SAVE_WAIT_S = 630.0  # a start waits this long for a stopping instance to save the App's state (app_state.py)
 WS_LEASE_GRACE_S = 60.0  # how long a WebSocket keeps the lease of its previous message
 CONNECTION_RESERVE = 10  # PostgreSQL connections kept for Pond readers, Spouts and the Catchment itself
 DRAIN_TIMEOUT_S = 600.0  # a draining instance whose sockets stay open stops after this
@@ -93,6 +94,12 @@ def sweep_version_spill(version_dir: Path) -> None:
 def app_state_dir(root: Path, name: str, major: int) -> Path:
     """An App line's durable state directory (``state = "local"``)."""
     return root / "apps" / name / f"m{major}" / "state"
+
+
+def apps_on_catchment() -> bool:
+    """Whether App instances may run on the Catchment's own machine: ``DUCKSTRING_APPS_ON_CATCHMENT`` is
+    ``allowed`` (the default) or ``never``, for a host that keeps App code away from the Catchment's secrets."""
+    return (os.environ.get("DUCKSTRING_APPS_ON_CATCHMENT") or "allowed").strip().lower() != "never"
 
 
 class AppUnavailable(Exception):
@@ -156,6 +163,9 @@ class Instance:
     error: str | None = None
     remote_ready: bool = False
     adopted: bool = False  # left running by a previous Catchment process: no launcher record, judged by contact
+    # An App keeping its state in the data root (app_state.py): what saves it when a Catchment instance stops.
+    state_save: dict | None = None
+    saving_until: float = 0.0  # an instance elsewhere saving its state as it stops: wait for it until then
 
     @property
     def remote(self) -> bool:
@@ -284,14 +294,21 @@ class AppSupervisor:
 
     def _placement(self, view: dict, request: bool = False) -> dict | None:
         """Where the next instance starts: the App's compute elsewhere (its ``duck`` config), or ``None`` for this
-        machine. A request finding nothing ready starts here when the App keeps no warm floor."""
+        machine. A request finding nothing ready starts here when the App keeps no warm floor, unless the Catchment
+        runs no Apps itself (``DUCKSTRING_APPS_ON_CATCHMENT=never``), when it waits for its own compute."""
         duck = self._remote_duck(view)
-        if duck is not None and request and view["scaling"]["min_instances"] == 0:
+        here = apps_on_catchment()
+        if duck is None and not here:
+            raise AppUnavailable(503, "this Catchment doesn't run Apps on its own machine "
+                                      "(DUCKSTRING_APPS_ON_CATCHMENT=never): give the App compute of its own, with "
+                                      "[pond] duck or duckstring duck set")
+        if duck is not None and request and view["scaling"]["min_instances"] == 0 and here:
             return None
         return duck
 
     async def _start(self, key: str, view: dict, duck: dict | None = None, reason: str = "") -> Instance:
         """Start one more instance of ``key`` and wait for it to be ready: on ``duck``'s compute, else here."""
+        await self._after_stops(key, view)
         if duck is not None:
             return await self._start_remote(key, view, duck, reason)
         slot = key if not self._of(key) else f"{key}#{self._next_slot()}"
@@ -357,7 +374,7 @@ class AppSupervisor:
         instances to drain, within the settings, the warm floor and the connection budget."""
         view = self.driver.app_view(key)
         if (view is None or self.closing or view["is_killed"] or view["is_failed"] or not view["app"]["command"]
-                or self._data_blocked(view)):
+                or view.get("edge") is not None or self._data_blocked(view)):
             return
         sc = view["scaling"]
         app = self.app_view_for_scaler(key, view)
@@ -401,10 +418,17 @@ class AppSupervisor:
         if not self._connections_allow(view):
             self.pressed[key] = f"{why}; the PostgreSQL connection budget is spent"
             return
+        # The start a request makes takes this lock too: a request finding nothing ready waits for this start
+        # (both used to start one when a start waited for a stopping instance's state to save), and a start
+        # under way for a request leaves the floor met.
+        lock = self._starts.setdefault(key, asyncio.Lock())
+        if lock.locked():
+            return
         self._growing.add(key)
         try:
-            self._decide(key, len(live) + 1, why)
-            await self._start(key, view, self._placement(view), why)
+            async with lock:
+                self._decide(key, len(live) + 1, why)
+                await self._start(key, view, self._placement(view), why)
         except AppUnavailable as e:
             self._grow_after[key] = time.monotonic() + 60.0
             log.warning("another instance of %s didn't start: %s", key, e.message)
@@ -537,6 +561,8 @@ class AppSupervisor:
             return [i for insts in self._instances.values() for i in insts]
 
     def _check_serving(self, key: str, view: dict) -> None:
+        if view.get("edge") is not None:  # plans/edge-apps.md: its Edge runs it, never this Catchment
+            raise AppUnavailable(503, f"the App is served by Edge {view['edge']['name']}")
         if view["is_killed"]:
             raise AppUnavailable(503, "the App was killed; an operator can wake it with `duckstring control wake`")
         if view["is_failed"]:
@@ -545,6 +571,15 @@ class AppSupervisor:
         # Not failed: any earlier run of exits was cleared (by a Wake, a Clear or a redeploy).
         if self._crashes.get(key, 0) > view["immediate_retries"]:
             self._crashes[key] = 0
+
+    def ready_now(self, key: str) -> bool:
+        """Whether a request for the App ``key`` would find an instance ready, without starting one."""
+        view = self.driver.app_view(key)
+        return view is not None and self._pick(key, view) is not None
+
+    def starting(self, key: str) -> bool:
+        """Whether an instance of the App ``key`` is on its way."""
+        return any(not i.ready and not i.stopping for i in self._of(key))
 
     def _pick(self, key: str, view: dict, prefer: int | None = None) -> Instance | None:
         """Packed routing (plans/app-scaling.md): the cookie's instance while it serves, else the busiest with room
@@ -657,6 +692,13 @@ class AppSupervisor:
         return {"active": active, "idle_at": idle_at, "count": len(insts), "elsewhere": elsewhere,
                 "pressed": self.pressed.get(key)}
 
+    def saving(self, key: str) -> bool:
+        """Whether one of ``key``'s instances is stopping or saving its state (lean-catchment part 4): the Catchment
+        mustn't sleep until it's done, or the state written since the last save is lost."""
+        now = time.monotonic()
+        with self._mu:
+            return any(i.stopping or i.saving_until > now for i in self._instances.get(key, ()))
+
     def metrics(self) -> list[dict]:
         """For ``/metrics``: per App line, its instances by place, active work, mean CPU, memory and reported load,
         and whether it is held at its maximum under pressure."""
@@ -690,6 +732,9 @@ class AppSupervisor:
         name, major = view["name"], view["major"]
         cfg = view["app"]
         data_env = self._app_data_env(view)  # before the instance row: a failure here starts nothing
+        # Its state from the data root when it moves between machines (app_state.py); likewise before the row.
+        state_save = (self._restore_state(view, app_state_dir(self.root, name, major))
+                      if self._state_elsewhere(view) else None)
         runtime = app_runtime_dir(self.root, name, major)
         (runtime / "logs").mkdir(parents=True, exist_ok=True)
         port = _free_port()
@@ -742,6 +787,8 @@ class AppSupervisor:
         inst = Instance(key=view["key"], id=iid, version_id=view["version_id"], deployed_at=view["deployed_at"],
                         proc=proc, port=port, log_path=log_path, memory_limit=memory_limit,
                         reserve_key=slot or view["key"], start_reason=reason, ready_event=asyncio.Event())
+        if state_save is not None:
+            inst.state_save = {**state_save, "env": {k: v for k, v in env.items() if k != ENV}}
         with self._mu:
             self._instances.setdefault(view["key"], []).append(inst)
         return inst
@@ -773,7 +820,51 @@ class AppSupervisor:
             return None
         return None if on_here(duck) else duck
 
-    def _remote_data_env(self, view: dict) -> tuple[dict[str, str], str | None]:
+    def _state_elsewhere(self, view: dict) -> bool:
+        """Whether the App's state directory lives in the data root (lean-catchment part 4): it keeps one, and it has
+        compute of its own, so its one instance may run there or here."""
+        return view["app"]["state"] == "local" and bool(self.data_root) and self._remote_duck(view) is not None
+
+    def _restore_state(self, view: dict, state: Path) -> dict:
+        """Before a Catchment instance of an App keeping its state in the data root starts: restore a newer saved
+        state into ``state``. Returns what saves it again when the instance stops."""
+        from ..app_state import StateError, restore, state_store
+
+        store = state_store(self.data_root, view["name"], view["major"])
+        try:
+            restore(store, state)
+        except (StateError, OSError) as e:
+            raise AppUnavailable(503, f"the App's saved state couldn't be restored: {e}") from None
+        return {"store": store, "state": state, "download": view["app"].get("download"),
+                "cwd": Path(self.root) / view["source_path"]}
+
+    def _save_state(self, inst: Instance) -> None:
+        """A Catchment instance of an App keeping its state in the data root has stopped: save it."""
+        from ..app_state import StateError, save
+
+        spec = inst.state_save
+        try:
+            generation = save(spec["store"], spec["state"], download=spec["download"], cwd=spec["cwd"],
+                              env=spec.get("env"))
+            note = f"[duckstring] saved the App's state (generation {generation})\n"
+        except (StateError, OSError) as e:
+            log.error("saving the state of App instance %s: %s", inst.id, e)
+            note = f"[duckstring] saving the App's state failed: {e}\n"
+        try:
+            with open(inst.log_path, "a") as out:
+                out.write(note)
+        except OSError:
+            pass
+
+    async def _after_stops(self, key: str, view: dict) -> None:
+        """An App keeping its state in the data root starts once an instance stopping has saved it."""
+        if not self._state_elsewhere(view):
+            return
+        deadline = time.monotonic() + SAVE_WAIT_S
+        while any(i.stopping for i in self._of(key)) and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
+
+    def _remote_data_env(self, view: dict, duck: dict | None = None) -> tuple[dict[str, str], str | None]:
         """The line's Records and Media as an instance elsewhere reaches them, directly: Records at their reachable
         address over verified TLS (with the self-signed certificate to trust, when it is one), Media in an object
         store. Raises :class:`AppUnavailable` naming what to change when it can't."""
@@ -782,8 +873,22 @@ class AppSupervisor:
 
         cfg = view["app"]
         if cfg["state"] != "none":
-            raise AppUnavailable(503, "the App runs on other machines, so it can't keep a private state directory: "
-                                      'set [app] state = "none" (Records and Media hold what it keeps)')
+            # Its state moves with it through the data root (lean-catchment part 4): one instance at a time, on
+            # compute that runs it for as long as it is wanted.
+            if not self.data_root:
+                raise AppUnavailable(503, "the App runs on other machines, which keep its state directory in the "
+                                          "data root, and this Catchment has none: set one, or set [app] state = "
+                                          '"none" (Records and Media hold what it keeps)')
+            limit = getattr(self.driver.launcher, "max_lifetime", None)
+            if duck is not None and limit is not None and limit(duck) is not None:
+                raise AppUnavailable(503, "the App keeps a state directory, and its compute replaces instances on a "
+                                          "time limit: run it on a VM or a Pool, or set [app] state = \"none\"")
+            spot = getattr(self.driver.launcher, "spot", None)
+            if duck is not None and spot is not None and spot(duck):
+                # A Spot machine can be taken back at any moment, and the state is saved only as the App stops.
+                raise AppUnavailable(503, "the App keeps a state directory, and its compute is Spot capacity, which "
+                                          "the provider can take back before the state is saved: run it on "
+                                          'on-demand compute, or set [app] state = "none"')
         if cfg.get("media") and self.driver.media.is_local:
             raise AppUnavailable(503, "the App runs on other machines, which can't reach Media on the Catchment's "
                                       "disk: move it to an object store with `duckstring catchment media move URI`")
@@ -809,6 +914,9 @@ class AppSupervisor:
             "health_prefix": "" if cfg["strip_path"] else base_path(view["name"], view["major"]),
             "start_timeout": self.start_timeout, "stop_grace": STOP_GRACE_S, "env": env, "records_ca": ca,
             "freshness": self.driver.app_freshness(view["key"], persisted=True),
+            # Its state directory, restored from and saved to the data root (app_state.py).
+            "state": {"data_root": self.data_root, "download": cfg.get("download"),
+                      "every_s": cfg.get("save_state_every_s")} if cfg["state"] == "local" else None,
             "app": {"name": view["name"], "major": view["major"], "version": view["version"],
                     "data_root": self.data_root, "sources": list(view["sources"]), "source_majors": view["sources"],
                     "memory_limit": None},
@@ -816,7 +924,7 @@ class AppSupervisor:
 
     async def _start_remote(self, key: str, view: dict, duck: dict, reason: str = "") -> Instance:
         """Start an instance on ``duck``'s compute through its launcher, and wait for its agent to report it ready."""
-        data_env, ca = await asyncio.to_thread(self._remote_data_env, view)
+        data_env, ca = await asyncio.to_thread(self._remote_data_env, view, duck)
         name, major = view["name"], view["major"]
         runtime = app_runtime_dir(self.root, name, major)
         (runtime / "logs").mkdir(parents=True, exist_ok=True)
@@ -874,6 +982,8 @@ class AppSupervisor:
                 at = time.monotonic() - float(message.get("load_age") or 0.0)
                 if inst.load is None or at > inst.load[1]:  # a newer X-Duckstring-Load header stands
                     inst.load = (float(message["load"]), at)
+        elif kind == "saving":  # stopping, it saves its state first (app_state.py)
+            inst.saving_until = time.monotonic() + float(message.get("timeout") or 0)
         elif kind == "failed":
             inst.error = message.get("error")
         elif kind == "exited":
@@ -949,7 +1059,7 @@ class AppSupervisor:
         if proc.poll() is None and inst.session is not None:
             if self._in_loop(inst.session.control({"type": "stop", "grace": STOP_GRACE_S})):
                 deadline = time.monotonic() + STOP_GRACE_S + 5
-                while proc.poll() is None and time.monotonic() < deadline:
+                while proc.poll() is None and time.monotonic() < max(deadline, inst.saving_until):
                     time.sleep(0.1)
                 # Its agent exits once it has reported: let its machine end on its own before ending it.
                 deadline = time.monotonic() + 10
@@ -966,15 +1076,17 @@ class AppSupervisor:
     def _app_data_env(self, view: dict) -> dict[str, str]:
         """The line's Records and Media, made ready (plans/records-and-media.md): its schema and role in the
         Catchment's PostgreSQL (started if need be) and its Media directory, recorded in ``app_data``, as the
-        environment variables the App reads them through. Raises :class:`AppUnavailable` when they can't be."""
-        from ..app import MEDIA_ENV, RECORDS_ENV
+        environment variables the App reads them through, with the secrets it declares. Raises :class:`AppUnavailable`
+        when they can't be."""
+        from ..app import MEDIA_ENV, MEDIA_LINK_ENV, RECORDS_ENV
         from .app_lifecycle import LifecycleError
         from .media import MediaError
         from .records import RecordsError
 
         cfg = view["app"]
         name, major = view["name"], view["major"]
-        env: dict[str, str] = {}
+        # The secrets it declares ([pond] secrets), resolved as each instance starts. Never logged or stored.
+        env: dict[str, str] = dict(self.driver.pond_secrets(view["key"]))
         if not (cfg.get("records") or cfg.get("media")):
             return env
         lifecycle = self.driver.lifecycle
@@ -998,6 +1110,7 @@ class AppSupervisor:
             if cfg.get("media"):
                 self.driver.media.ensure_line(name, major)
                 env[MEDIA_ENV] = self.driver.media.location(name, major)
+                env[MEDIA_LINK_ENV] = self.driver.media.link_key(name, major)
         except (RecordsError, MediaError) as e:
             raise AppUnavailable(503, f"the App's data isn't available: {e}") from None
         self.driver.note_app_data(name, major, records=bool(cfg.get("records")), media=bool(cfg.get("media")),
@@ -1079,6 +1192,8 @@ class AppSupervisor:
                 except (ProcessLookupError, PermissionError):
                     pass
                 proc.wait()
+        if inst.state_save is not None:
+            self._save_state(inst)
         with self._mu:
             insts = self._instances.get(inst.key, [])
             if inst in insts:
@@ -1151,6 +1266,8 @@ class AppSupervisor:
                 continue
             if view is None:
                 self._stop(inst, "removed")
+            elif view.get("edge") is not None:  # its Edge runs it now (plans/edge-apps.md)
+                self._stop(inst, "moved to an Edge")
             elif view["is_killed"]:
                 self._stop(inst, "killed")
             elif not _current(inst, view):

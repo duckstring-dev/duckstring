@@ -238,6 +238,12 @@ duckstring window add 'reports#monthly_summary' --name morning --every 1d --star
 
 This suits a destination that should change only at a fixed time, while the Pond itself stays fresh for other consumers.
 
+## Where deliveries run
+
+A delivery runs on the Pond's [Duck](../concepts/management_and_execution.md#ducks-and-flocks) when the Duck is still running, which it usually is right after the Pond publishes. The Duck reads from its own copy of the output, on whatever machine it runs on, so a large delivery doesn't load the Catchment. The Catchment resolves the destination's `${secret:...}` and `${env:...}` references and sends the values to the Duck with the delivery.
+
+The Catchment delivers instead when the Duck has stopped, for a `records:` destination, and for a `file://` destination unless the Duck runs on the Catchment's machine. When a Duck can't complete a delivery, perhaps because its network can't reach the destination, the Catchment delivers it straight after, and keeps delivering that Spout itself for the next hour. Either way the destination's watermark keeps each delivery exactly once. Set `DUCKSTRING_SPOUTS_ON_DUCKS=never` on the Catchment to keep every delivery on its own machine.
+
 Pause and resume a Spout without removing it:
 
 ```bash

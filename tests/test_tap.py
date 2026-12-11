@@ -77,7 +77,7 @@ def _finish_run(driver) -> None:
 
 def test_fresh_within_zero_refreshes_until_a_request_is_waiting(tmp_path):
     _, driver, _ = _setup(tmp_path)
-    _, _key = driver.add_tap(KEY, "app")
+    _, _key = driver.add_tap(KEY, "app", fresh_within=timedelta(0))
     scope = auth.TapScope(KEY, "app")
     ps = lambda: driver.state.pond_states[KEY]  # noqa: E731
 
@@ -119,7 +119,7 @@ def test_other_demand_counts_as_recent(tmp_path):
 
 def test_a_blocked_pond_is_served_but_not_refreshed(tmp_path):
     _, driver, _ = _setup(tmp_path)
-    driver.add_tap(KEY, "app")
+    driver.add_tap(KEY, "app", fresh_within=timedelta(0))
     with driver.lock:
         driver.state.pond_states[KEY].is_blocked = True
     assert driver.tap_query(auth.TapScope(KEY, "app")) is False
@@ -252,7 +252,7 @@ def test_refresh_now_takes_fresh_within(tmp_path, monkeypatch):
 
 def test_a_tap_key_reads_its_ponds_exposed_tables_and_nothing_else(tmp_path):
     client, driver, ladder = _setup(tmp_path, keys=True)
-    _, key = driver.add_tap(KEY, "app")
+    _, key = driver.add_tap(KEY, "app", fresh_within=timedelta(0))
     h = _bearer(key)
 
     # Its tables by bare name, by the Pond's schema and by the major's, with no Pond named.
@@ -286,7 +286,7 @@ def test_only_a_tap_key_sends_demand(tmp_path):
     """The old tap-on-get fired on every reader. A query with any other key, or in the web UI's data viewer,
     leaves the Pond alone."""
     client, driver, ladder = _setup(tmp_path, keys=True)
-    driver.add_tap(KEY, "app")
+    driver.add_tap(KEY, "app", fresh_within=timedelta(0))
     for k in (ladder["read"], ladder["full"]):
         h = _bearer(k)
         assert client.post("/api/query", json={"pond": "sales", "sql": "SELECT 1"}, headers=h).status_code == 200
@@ -301,7 +301,7 @@ def test_only_a_tap_key_sends_demand(tmp_path):
 def test_rotate_and_remove_end_the_old_key(tmp_path):
     client, driver, ladder = _setup(tmp_path, keys=True)
     full = _bearer(ladder["full"])
-    resp = client.post("/api/ponds/sales/taps", json={"name": "app", "tables": ["revenue"]}, headers=full).json()
+    resp = client.post("/api/ponds/sales/taps", json={"name": "app", "fresh_within_ms": 0}, headers=full).json()
     old = resp["key"]
     assert old.startswith("tap_")
     assert client.post("/api/query", json={"sql": "SELECT 1"}, headers=_bearer(old)).status_code == 200
@@ -317,7 +317,7 @@ def test_rotate_and_remove_end_the_old_key(tmp_path):
 
 def test_a_tap_key_works_on_an_open_catchment(tmp_path):
     client, driver, _ = _setup(tmp_path)
-    _, key = driver.add_tap(KEY, "app")
+    _, key = driver.add_tap(KEY, "app", fresh_within=timedelta(0))
     assert client.post("/api/query", json={"sql": "SELECT count(*) AS n FROM revenue"},
                        headers=_bearer(key)).json() == [{"n": 7}]
     assert driver.list_taps(KEY)[0]["refresh_count"] == 1
@@ -328,9 +328,11 @@ def test_a_tap_key_works_on_an_open_catchment(tmp_path):
 
 def test_add_validates(tmp_path):
     client, driver, _ = _setup(tmp_path)
-    assert client.post("/api/ponds/sales/taps", json={"name": "bad name"}).status_code == 422
-    assert client.post("/api/ponds/sales/taps", json={"name": "a"}).status_code == 200
-    assert client.post("/api/ponds/sales/taps", json={"name": "a"}).status_code == 422  # duplicate
+    r = client.post("/api/ponds/sales/taps", json={"name": "a"})
+    assert r.status_code == 422 and "fresh_within_ms is required" in r.json()["detail"]  # a freshness is a choice
+    assert client.post("/api/ponds/sales/taps", json={"name": "bad name", "fresh_within_ms": 0}).status_code == 422
+    assert client.post("/api/ponds/sales/taps", json={"name": "a", "fresh_within_ms": 0}).status_code == 200
+    assert client.post("/api/ponds/sales/taps", json={"name": "a", "fresh_within_ms": 0}).status_code == 422
 
 
 # ─── freshness ───────────────────────────────────────────────────────────────
@@ -340,7 +342,7 @@ def test_the_freshness_route_tells_an_app_how_current_its_data_is(tmp_path):
     from datetime import datetime, timezone
 
     client, driver, ladder = _setup(tmp_path, keys=True)
-    _, key = driver.add_tap(KEY, "app")
+    _, key = driver.add_tap(KEY, "app", fresh_within=timedelta(0))
     sidecar = tmp_path / "ponds" / "sales" / "m1" / "data" / "_trickle.json"
     sidecar.write_text('{"revenue": {"mode": "overwrite", "f": "2026-10-17T06:00:00+00:00"}, '
                        '"secret_internal": {"mode": "overwrite", "f": "2026-10-17T06:00:00+00:00"}}')
@@ -369,7 +371,7 @@ def test_the_pg_wire_takes_a_tap_key_as_the_password(tmp_path):
     from duckstring.catchment.pg_wire import PgWireServer
 
     _, driver, ladder = _setup(tmp_path, keys=True)
-    _, key = driver.add_tap(KEY, "app")
+    _, key = driver.add_tap(KEY, "app", fresh_within=timedelta(0))
     server = PgWireServer(driver, host="127.0.0.1", port=0)
     port = server.start()
     try:
@@ -395,7 +397,7 @@ def test_flight_takes_a_tap_key_as_the_bearer(tmp_path):
     from duckstring.catchment.flight_sql import FlightSqlServer
 
     _, driver, _ = _setup(tmp_path, keys=True)
-    _, key = driver.add_tap(KEY, "app")
+    _, key = driver.add_tap(KEY, "app", fresh_within=timedelta(0))
     server = FlightSqlServer(driver, host="127.0.0.1", port=0)
     server.start()
     try:
@@ -430,7 +432,7 @@ def test_status_and_metrics_show_taps_but_never_keys(tmp_path):
     from duckstring.catchment.routes.metrics import render_metrics
 
     _, driver, _ = _setup(tmp_path)
-    _, key = driver.add_tap(KEY, "app")
+    _, key = driver.add_tap(KEY, "app", fresh_within=timedelta(0))
     driver.tap_query(auth.TapScope(KEY, "app"))
     entry = next(p for p in driver.status()["ponds"] if p["id"] == KEY)
     assert [t["name"] for t in entry["taps"]] == ["app"]
@@ -442,7 +444,7 @@ def test_status_and_metrics_show_taps_but_never_keys(tmp_path):
 
 def test_removing_the_line_removes_its_taps(tmp_path):
     _, driver, _ = _setup(tmp_path)
-    _, key = driver.add_tap(KEY, "app")
+    _, key = driver.add_tap(KEY, "app", fresh_within=timedelta(0))
     driver.remove_pond("sales", 1)
     assert first_row(driver.db.execute("SELECT count(*) FROM pond_tap")) == (0,)
     assert driver.tap_for_hash(auth.hash_key(key)) is None

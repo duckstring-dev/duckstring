@@ -144,16 +144,17 @@ ENV DUCKSTRING_STATE_ROOT=/var/lib/duckstring \
     UV_CACHE_DIR=/var/lib/duckstring/uv-cache \
     UV_LINK_MODE=hardlink
 RUN useradd --create-home --uid 10001 duck
+RUN apt-get update && apt-get install -y --no-install-recommends tini && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir uv \
     && uv pip install --system "duckstring[aws]==0.6.0" pandas scikit-learn \
     && mkdir -p /var/lib/duckstring \
     && chown -R duck:duck /var/lib/duckstring
 USER duck
 WORKDIR /var/lib/duckstring
-ENTRYPOINT ["python", "-m"]
+ENTRYPOINT ["/usr/bin/tini", "--", "python", "-m"]
 ```
 
-Because the packages are hardlinked from the cache, the cache adds almost nothing to the image. Keep the install and the `chown` in one `RUN`, or the `chown` copies every file into a new layer. In a test with this image, building the environment for a Pond depending on pandas and scikit-learn took about 12 seconds, against 21 with a plain `pip install`, where most of the time went on downloading Duckstring's own dependencies again. A Pond locking the same versions of packages the image installs links those too.
+`tini` runs first and starts Python, so a stop signal reaches the process the container runs rather than being ignored (a container's first process doesn't end on a signal unless it handles it). Because the packages are hardlinked from the cache, the cache adds almost nothing to the image. Keep the install and the `chown` in one `RUN`, or the `chown` copies every file into a new layer. In a test with this image, building the environment for a Pond depending on pandas and scikit-learn took about 12 seconds, against 21 with a plain `pip install`, where most of the time went on downloading Duckstring's own dependencies again. A Pond locking the same versions of packages the image installs links those too.
 
 The repository's `Dockerfile`, which builds the published image, does the same from a locally built wheel. It keeps the wheel in the image at `/opt/duckstring/` so Ducks can install that same build into Pond environments. Push your image to a private ECR repository in the same account and region:
 
@@ -192,6 +193,18 @@ An EC2 Duck boots by running `pip3 install` (when `DUCKSTRING_EC2_PIP_SPEC` is s
 
 Bake an AMI instead: launch a small instance, make Python 3.11 the default `python3`, install `duckstring[aws]` and your dependencies with `pip install --force-reinstall`, and create an image. To let Ducks reuse those packages when building a Pond's environment, as in the container image above, install them with `UV_CACHE_DIR=/var/lib/duckstring/uv-cache UV_LINK_MODE=hardlink uv pip install --system` instead; EC2 Ducks use that cache directory. Before creating it, check that `find /usr/local/lib/python3.11/site-packages -name '*.py' -size 0 | wc -l` prints `0`. An interrupted install can leave empty files that a later install skips, and a single one produced a Duck that started and exited successfully having done nothing.
 :::
+
+### Spot capacity
+
+Spot instances cost a fraction of on-demand ones, and AWS can take one back at two minutes' notice. Set `DUCKSTRING_EC2_SPOT=true` to run EC2 Ducks on Spot, or set Spot on one pool in the web UI's compute settings, which overrides the environment. Each instance is a one-time Spot request that terminates when interrupted.
+
+When AWS takes back a Duck's instance, the Duck goes quiet, and the Catchment checks the instance's state reason. For a Spot interruption, it starts a new instance and runs the interrupted Runs again, reading the same Source data as before. This doesn't count against the Pond's retry budget. A Run interrupted five times fails as a lost Duck.
+
+A Pool's machine can be Spot too, and when it is taken back every Duck on it is treated the same way.
+
+An App that keeps a state directory (`[app] state = "local"`) doesn't start instances on Spot capacity, because its state is saved only when an instance stops.
+
+Spot on EC2 has been tested against a simulated EC2 API only, not a real AWS account.
 
 ## Running cloud Ducks from a laptop
 

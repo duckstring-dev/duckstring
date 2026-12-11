@@ -78,6 +78,9 @@ async def app_restart(name: str, request: Request, major: int | None = None, ver
         raise HTTPException(status_code=503, detail="this Catchment isn't running Apps")
     key = pond_key(pond, mj)
     await asyncio.to_thread(_driver(request).prepare_app_restart, key)
+    if _driver(request).app_compute_edge(key) is not None:  # its Edge runs it: tell the Edge (plans/edge-apps.md)
+        await asyncio.to_thread(_driver(request).restart_edge_app, key)
+        return {"ok": True}
     request.app.state.app_restarts = getattr(request.app.state, "app_restarts", set())
     task = asyncio.create_task(supervisor.restart(key))
     request.app.state.app_restarts.add(task)  # held until done, so the task isn't collected mid-start

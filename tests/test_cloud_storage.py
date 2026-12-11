@@ -381,3 +381,30 @@ def test_warm_imports_loads_the_roots_filesystem_and_credential_library():
 
     warm_imports(None, "/local/path", "abfss://lake@acct.dfs.core.windows.net/p")
     assert {"asyncio", "adlfs", "azure.identity.aio"} <= set(sys.modules)
+
+
+def test_threads_setting_up_one_duckdb_instance_at_once_all_succeed():
+    # An App's request threads each read through their own cursor of one connection, and a secret belongs to the
+    # DuckDB instance: before the setup was serialised, concurrent first reads failed with a catalog write-write
+    # conflict (masked as "failed to configure DuckDB S3 credentials"), seen at a Cloudflare Edge.
+    import threading
+
+    st = storage.ObjectStorage("s3://bucket/data", {"key_id": "k", "secret": "s", "region": "us-east-1"})
+    con = duckdb.connect()
+    st.duckdb_setup(con)
+    errors: list[Exception] = []
+
+    def setup():
+        cur = con.cursor()
+        try:
+            for _ in range(10):
+                st.duckdb_setup(cur)
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=setup) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []

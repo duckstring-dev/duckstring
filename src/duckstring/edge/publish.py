@@ -30,9 +30,11 @@ from . import (
     build_dir,
     build_name,
     env_path,
+    freshness_path,
     image_packages_path,
     line_dir,
     parts,
+    sources_dir,
 )
 
 # Builds kept besides the current one: the one before it, and any published within this long, since requests and
@@ -185,11 +187,14 @@ def publish_build(storage, *, root: Path, edge: dict, name: str, major: int, ver
             "static_index": f"{prefix}/{STATIC_INDEX}" if index is not None else None,
             "path": f"/apps/{name}/v{major}",
             "app": {"command": app.get("command"), "health": app.get("health"), "strip_path": app.get("strip_path", True),
+                    "splash": app.get("splash", True),
                     "idle_timeout_s": app.get("idle_timeout_s"), "memory": app.get("memory"),
                     "state": app.get("state"), "records": app.get("records", False), "media": app.get("media", False),
                     "instances": app.get("instances", 1), "min_instances": app.get("min_instances", 0),
                     "concurrency": app.get("concurrency"), "stop_grace_s": app.get("stop_grace_s")},
             "sources": dict(sources),
+            # Where the line's copies of its Sources are, and its freshness (plans/edge-apps.md), for its instances.
+            "data": sources_dir(name, major), "freshness": freshness_path(name, major),
         }
         storage.write_bytes(json.dumps(manifest, indent=1, sort_keys=True).encode(), *parts(prefix), MANIFEST)
         return manifest

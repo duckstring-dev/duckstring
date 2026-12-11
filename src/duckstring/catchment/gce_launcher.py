@@ -23,7 +23,15 @@ import threading
 from ..duck.id_token import audience_args
 from ..keys import split_pond_key, worker_module
 from . import gcp_rest
-from .vm_boot import REMOTE_ROOT, WATCH_POLL_S, boot_script, default_pip_spec, delete_when_stopped, vm_name
+from .vm_boot import (
+    REMOTE_ROOT,
+    WATCH_POLL_S,
+    boot_script,
+    default_pip_spec,
+    delete_when_stopped,
+    spot_requested,
+    vm_name,
+)
 
 log = logging.getLogger("duckstring.gce")
 
@@ -65,6 +73,7 @@ class GceLauncher:
         self.assign_public_ip = assign_public_ip or env("DUCKSTRING_GCE_ASSIGN_PUBLIC_IP") or "true"
         self.pip_spec = pip_spec or env("DUCKSTRING_GCE_PIP_SPEC") or default_pip_spec("gcp")
         self.disk_gb = disk_gb or int(env("DUCKSTRING_GCE_DISK_GB") or 20)
+        self.spot = env("DUCKSTRING_GCE_SPOT")  # a spawn's deploy config "spot" overrides it
         # Labels this Catchment's Duck VMs, so a sweep never touches another Catchment's in a shared project.
         self.catchment_tag = hashlib.sha256(f"duckstring:{token}".encode()).hexdigest()[:16]
         self._injected = session is not None
@@ -112,7 +121,7 @@ class GceLauncher:
             nic["subnetwork"] = subnet
         if str(dc.get("assign_public_ip") or self.assign_public_ip).lower() not in ("false", "0", "no", "disabled"):
             nic["accessConfigs"] = [{"type": "ONE_TO_ONE_NAT", "name": "External NAT"}]
-        return {
+        body: dict = {
             "name": name,
             "machineType": f"zones/{zone}/machineTypes/{size}",
             "labels": {"duckstring": role, "duckstring-catchment": self.catchment_tag},
@@ -123,6 +132,12 @@ class GceLauncher:
             "metadata": {"items": [{"key": "startup-script",
                                     "value": boot_script(args, dc.get("pip_spec") or self.pip_spec)}]},
         }
+        if spot_requested(dc, self.spot):
+            # Stopped, not deleted, when Compute Engine takes it back: the preemption stays on record for
+            # ``preempted``, and the Catchment deletes the VM as it does any stopped Duck VM.
+            body["scheduling"] = {"provisioningModel": "SPOT", "instanceTerminationAction": "STOP",
+                                  "automaticRestart": False, "onHostMaintenance": "TERMINATE"}
+        return body
 
     def start_vm(self, name: str, dc: dict, size: str, args: list[str], role: str = "duck") -> tuple[str, str, str]:
         """Create a VM running ``python -m <args>`` (the insert is accepted at once; the VM boots in a minute)."""
@@ -143,6 +158,24 @@ class GceLauncher:
 
     def vm_live(self, address: tuple[str, str, str]) -> bool:
         return self.vm_state(address) not in _NOT_LIVE
+
+    def vm_preempted(self, address: tuple[str, str, str]) -> bool:
+        """Whether Compute Engine preempted the VM: a ``compute.instances.preempted`` operation on it in its zone.
+        Raises when Compute Engine can't be asked."""
+        project, zone, name = address
+        found = gcp_rest.call(self._s(), "GET", f"{_COMPUTE}/projects/{project}/zones/{zone}/operations",
+                              params={"filter": 'operationType="compute.instances.preempted"'})
+        return any((op.get("targetLink") or "").endswith(f"/instances/{name}") for op in found.get("items") or [])
+
+    def spot_for(self, duck: dict | None) -> bool:
+        """Whether a spawn for ``duck`` asks for Spot capacity."""
+        pool = (duck or {}).get("pool") or {}
+        return spot_requested((duck or {}).get("deploy_config") or pool.get("deploy_config"), self.spot)
+
+    def preempted(self, pond_key: str) -> bool:
+        """Whether this Duck's VM was preempted (the liveness sweep asks before failing a dead or silent Duck)."""
+        address = self._vms.get(pond_key)
+        return address is not None and self.vm_preempted(address)
 
     def delete_vm(self, address: tuple[str, str, str]) -> None:
         try:

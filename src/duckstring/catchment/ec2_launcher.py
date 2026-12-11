@@ -40,6 +40,7 @@ from pathlib import Path
 
 from ..keys import split_pond_key, worker_module
 from .fargate_launcher import _tags
+from .vm_boot import spot_requested
 
 log = logging.getLogger("duckstring.ec2")
 
@@ -49,6 +50,12 @@ _EC2_NO_AMI = (
     "as Catchment env: DUCKSTRING_EC2_AMI, DUCKSTRING_EC2_INSTANCE_PROFILE, plus DUCKSTRING_EC2_SUBNET and "
     "DUCKSTRING_EC2_SECURITY_GROUPS so the Duck can reach the Catchment. Without them, set the Pond's "
     "compute to the Catchment (local) target.")
+
+
+# A one-time Spot request that terminates on interruption: a Duck holds nothing the Catchment can't run again.
+_SPOT = {"MarketType": "spot", "SpotOptions": {"SpotInstanceType": "one-time",
+                                               "InstanceInterruptionBehavior": "terminate"}}
+_SPOT_REASON = "Server.SpotInstanceTermination"
 
 
 def _csv(value: str | None) -> list[str]:
@@ -135,6 +142,7 @@ class Ec2Launcher:
         self.subnet = subnet or os.environ.get("DUCKSTRING_EC2_SUBNET")
         self.security_groups = _csv(security_groups or os.environ.get("DUCKSTRING_EC2_SECURITY_GROUPS"))
         self.assign_public_ip = assign_public_ip or os.environ.get("DUCKSTRING_EC2_ASSIGN_PUBLIC_IP")
+        self.spot = os.environ.get("DUCKSTRING_EC2_SPOT")  # a spawn's deploy config "spot" overrides it
         self._warned_no_sg = False
         # Default from the environment exactly as the Fargate backend does. Without this the launcher has
         # no region, so nothing is exported into a worker's environment and its S3 access goes out
@@ -227,6 +235,8 @@ class Ec2Launcher:
         if instance_profile:  # worker-side IAM (never the Catchment's keys on the box)
             kwargs["IamInstanceProfile"] = {"Name": instance_profile}
         kwargs.update(self._placement(dc))
+        if spot_requested(dc, self.spot):
+            kwargs["InstanceMarketOptions"] = _SPOT
         if region and self.region is None:
             self.region = region
         try:
@@ -307,6 +317,8 @@ class Ec2Launcher:
         if instance_profile:
             kwargs["IamInstanceProfile"] = {"Name": instance_profile}
         kwargs.update(self._placement(dc))  # a Pool agent dials back too — same placement rules
+        if spot_requested(dc, self.spot):
+            kwargs["InstanceMarketOptions"] = _SPOT
         if region and self.region is None:
             self.region = region
         resp = self._ec2().run_instances(**kwargs)
@@ -315,6 +327,25 @@ class Ec2Launcher:
     def terminate_instance(self, instance_id: str) -> None:
         """Terminate one instance by id (the Pool machine's stop)."""
         self._ec2().terminate_instances(InstanceIds=[instance_id])
+
+    def spot_for(self, duck: dict | None) -> bool:
+        """Whether a spawn for ``duck`` asks for Spot capacity."""
+        pool = (duck or {}).get("pool") or {}
+        return spot_requested((duck or {}).get("deploy_config") or pool.get("deploy_config"), self.spot)
+
+    def instance_preempted(self, instance_id: str) -> bool:
+        """Whether EC2 took the instance back (a Spot interruption). Raises when EC2 can't be asked."""
+        resp = self._ec2().describe_instances(InstanceIds=[instance_id])
+        for reservation in resp.get("Reservations") or []:
+            for instance in reservation.get("Instances") or []:
+                return (instance.get("StateReason") or {}).get("Code") == _SPOT_REASON
+        return False
+
+    def preempted(self, pond_key: str) -> bool:
+        """Whether this Duck's instance was a Spot instance EC2 interrupted (the liveness sweep asks before
+        failing a dead or silent Duck)."""
+        rec = self._instances.get(pond_key)
+        return rec is not None and self.instance_preempted(rec["instance_id"])
 
     def launch_error(self, pond_key: str) -> str | None:
         """The reason the last spawn attempt for ``pond_key`` failed (missing config / an AWS error), so

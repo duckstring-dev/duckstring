@@ -180,13 +180,14 @@ def _deploy_one(
 
     console.print(f"[green]Deployed[/green] [bold]{name}@{version}[/bold] to [bold]{catchment_name}[/bold].")
     _print_compat(console, resp)
+    _print_secrets(console, resp)
     _print_edges(console, resp)
     _print_puddles_read(console, url, cfg, info)
     return True
 
 
 def _print_edges(console, resp) -> None:
-    """Where an App's build went: each Edge it selects, with the build now current there or why it isn't yet."""
+    """Where an App's build went: each Edge, with the build now current there or why it isn't yet."""
     try:
         edges = resp.json().get("edges") or {}
     except Exception:  # noqa: BLE001 - an older Catchment, or no body
@@ -196,6 +197,17 @@ def _print_edges(console, resp) -> None:
             console.print(f"[yellow]Edge {edge}: {outcome}[/yellow]")
         else:
             console.print(f"[dim]Edge {edge}: build {outcome}[/dim]")
+
+
+def _print_secrets(console, resp) -> None:
+    """Secrets the Pond declares that the Catchment has nowhere: a Ripple reading one fails until it is set."""
+    try:
+        missing = resp.json().get("secrets_missing") or []
+    except Exception:  # noqa: BLE001 - an older Catchment, or no body
+        return
+    if missing:
+        console.print(f"[yellow]Not set on the Catchment: {', '.join(missing)}[/yellow] "
+                      "[dim](duckstring secret set NAME)[/dim]")
 
 
 def _print_compat(console, resp) -> None:
@@ -262,8 +274,8 @@ def deploy(
     except for an App, whose running instance is replaced. Files matched by .pondignore (or its defaults:
     puddles/, .env, hidden directories, caches) aren't uploaded; --dry-run lists what would be.
 
-    An App that selects an Edge ([app] edge) is published to it as part of the deploy: its static files, its code
-    and its environment. If that fails, so does the deploy, unless --edge-retry is given.
+    On a Catchment with Edges, an App is published to each as part of the deploy: its static files, its code and
+    its environment. If that fails, so does the deploy, unless --edge-retry is given.
     """
     from rich.console import Console
 

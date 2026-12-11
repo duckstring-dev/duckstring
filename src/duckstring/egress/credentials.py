@@ -44,6 +44,35 @@ def set_secret_provider(fn: "Callable[[str], str | None] | None") -> None:
     _secret_provider = fn
 
 
+# Values a Catchment resolved for a Duck that delivers a Spout ({"env:NAME"|"secret:NAME": value}): a Duck has no
+# secret store, and ``${env:NAME}`` means the Catchment's environment, not the Duck's machine's. Empty on a
+# Catchment. Only ever added to (one Catchment's values per process), so concurrent deliveries can't unset each
+# other's.
+_resolved: dict[str, str] = {}
+
+
+def add_resolved(values: "Mapping[str, str] | None") -> None:
+    """Use ``values`` (from :func:`resolve_for`) for the references they name, before this process's own."""
+    if values:
+        _resolved.update(values)
+
+
+def resolve_for(text: str, *, env: "Mapping[str, str] | None" = None,
+                secret: "Callable[[str], str | None] | None" = None) -> dict[str, str]:
+    """The value of every reference in ``text`` that resolves here, keyed ``"env:NAME"``/``"secret:NAME"``, for a
+    process that resolves them elsewhere (:func:`add_resolved`). Unresolvable ones are left out, so the error is
+    raised where the delivery runs. **Do not log or persist the result.**"""
+    environ = os.environ if env is None else env
+    secret_lookup = secret if secret is not None else _secret_provider
+    out: dict[str, str] = {}
+    for ref in references(text):
+        value = (secret_lookup(ref.name) if secret_lookup is not None else None) if ref.scheme == "secret" \
+            else environ.get(ref.name)
+        if value is not None:
+            out[f"{ref.scheme}:{ref.name}"] = value
+    return out
+
+
 def secret_value(name: str) -> "str | None":
     """A secret's value from the injected store, or ``None`` (unset, or no store attached). For callers
     that hand a credential on rather than substituting a reference, such as the Flock settings on a
@@ -90,6 +119,8 @@ def resolve(
         scheme, name = match.group(1), match.group(2).strip()
         if not name:
             raise CredentialError(f"empty credential reference: ${{{scheme}:}}")
+        if f"{scheme}:{name}" in _resolved and env is None and secret is None:
+            return _resolved[f"{scheme}:{name}"]
         if scheme == "secret":
             val = secret_lookup(name) if secret_lookup is not None else None
             if val is None:

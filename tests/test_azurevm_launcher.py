@@ -170,9 +170,10 @@ def test_the_pool_machine_is_one_vm_running_the_agent():
     vms.state[name] = "PowerState/deallocated"
     m._probed_at = 0
     assert not m.check() and "disappeared" in m.error()
+    assert ("delete", "net-rg", name) in vms.calls  # the lost VM: a deallocated VM still bills its disk
     m.start()
     m.stop()
-    assert sum(c[0] == "delete" for c in vms.calls) == 1 and not m.is_up()
+    assert sum(c[0] == "delete" for c in vms.calls) == 2 and not m.is_up()
 
 
 def test_images_are_urns_or_resource_ids():

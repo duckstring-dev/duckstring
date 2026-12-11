@@ -122,6 +122,12 @@ class SubprocessLauncher:
             self.terminate(key)
 
 
+def _idle_timeout(spec: dict) -> float | None:
+    """A Pool's ``idle_timeout`` in seconds (``None``: the default; ``0``: keep the machine running)."""
+    value = spec.get("idle_timeout")
+    return None if value is None else float(value)
+
+
 class DispatchingLauncher:
     """Routes each Pond's Duck to a backend by its ``duck_target`` + provider (plans/cloud-config.md):
     the Catchment's own box (``local`` — the subprocess backend), or a remote backend chosen by the
@@ -194,10 +200,11 @@ class DispatchingLauncher:
         from . import providers
         from .pool_launcher import LocalPoolMachine, PoolLauncher
 
+        spec = duck.get("pool") or {}
         pl = self.pools.get(name)
         if pl is not None:
+            pl.idle_timeout_s = _idle_timeout(spec)  # follows an edited Pool
             return pl
-        spec = duck.get("pool") or {}
         provider = spec.get("provider") or self.default_provider
         if provider == providers.LOCAL_BACKEND:
             machine = LocalPoolMachine(
@@ -205,8 +212,21 @@ class DispatchingLauncher:
                 getattr(self.local, "token", ""), self.data_root, self.data_root)
         else:
             machine = providers.for_backend(provider).pool_machine(provider, name, spec, self._remote_for(duck))
-        pl = self.pools[name] = PoolLauncher(name, machine)
+        pl = self.pools[name] = PoolLauncher(name, machine, _idle_timeout(spec))
         return pl
+
+    def stop_idle_pools(self) -> list[str]:
+        """Stop every Pool machine idle past its timeout (the Driver's tick). Returns the Pools stopped."""
+        stopped = []
+        for name, pl in list(self.pools.items()):
+            try:
+                if pl.stop_if_idle():
+                    stopped.append(name)
+            except Exception:  # noqa: BLE001 - a failed stop is retried on the next tick
+                import logging
+
+                logging.getLogger(__name__).exception("pool '%s': stopping its idle machine failed", name)
+        return stopped
 
     def _backend_for(self, duck: dict | None):
         if duck and duck.get("remote"):
@@ -274,6 +294,24 @@ class DispatchingLauncher:
         if owner is not None and hasattr(owner, "diagnose"):
             return owner.diagnose(pond_key)
         return None
+
+    def preempted(self, pond_key: str) -> bool:
+        """Whether the owning backend says the Duck's machine was taken back by its provider (a Spot machine),
+        so the Driver runs its work again instead of failing it (lean-catchment part 6)."""
+        owner = self._owner.get(pond_key)
+        check = getattr(owner, "preempted", None) if owner is not None else None
+        return bool(check is not None and check(pond_key))
+
+    def spot(self, duck: dict | None) -> bool:
+        """Whether the backend ``duck`` routes to runs it on Spot capacity."""
+        try:
+            backend = self._backend_for(duck)
+        except Exception:
+            return False
+        check = getattr(backend, "spot_for", None)
+        if check is not None:
+            return bool(check(duck))
+        return bool(getattr(backend, "spot", False))
 
     def is_running(self, pond_key: str) -> bool:
         owner = self._owner.get(pond_key)

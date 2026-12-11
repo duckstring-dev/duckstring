@@ -1,6 +1,7 @@
 """`duckstring secret set|ls|rm` — the write-only Catchment secret store.
 
-Set a credential against a live Catchment and reference it from a Spout destination as ``${secret:NAME}``.
+Set a credential against a live Catchment and reference it from a Spout destination as ``${secret:NAME}``, or
+list it under ``[pond] secrets`` for a Pond's code to read as an environment variable.
 Write-only: ``ls`` shows names, there is no command to read a value back. The value is prompted (hidden) so
 it never lands in shell history / argv; it travels in the request, so use an HTTPS Catchment.
 """

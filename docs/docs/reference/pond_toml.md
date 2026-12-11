@@ -33,6 +33,7 @@ products = "1.1.0"
 | `source_retries` | integer | `0` | How many times a failed Pond Run is retried when a Source next updates. |
 | `memory` | string | | The memory the Pond's Runs need, DuckDB and Python together, such as `"6GB"`. It applies to every Ripple (SQL Ripples and dbt models included) unless a Python Ripple sets its own with `@ripple(memory=...)`. See [`@ripple`](python/decorators.md#ripple). For an [App](#app), the memory it sets aside while it runs, DuckDB included. |
 | `duck` | string | `"catchment"` | Where the Pond runs: `"catchment"` for the Catchment's own machine, a built-in pool (`"S"`, `"M"`, `"L"`, `"XL"`), or the name of a pool defined on the Catchment. Falls back to the Catchment's machine when cloud compute isn't configured or the pool doesn't exist. See [`duckstring duck`](cli/duck.md). |
+| `secrets` | list of strings | | The names of the secrets the Pond's code reads, such as `["SHOP_DATABASE_URL"]`. Each Run, the Catchment sets them in the Duck's environment (an [App](#app)'s: each instance's, at an [Edge](cli/edge.md) too, and its `migrate` command's) from its [secret store](cli/secret.md), else its own environment. A name set in neither is listed when the Pond is deployed. Names can't start with `DUCKSTRING_`. `duckstring pond run` reads them from your shell. See [Ingesting Data](../guides/ingesting_data.md). |
 | `external` | list of strings | | Where the Pond's data comes from outside the pipeline, drawn on the canvas as dotted nodes feeding it, such as `["GDELT events"]`. `"app:{name}@{major}"` names an App line's [Records and Media](../guides/records_and_media.md) and opens them when clicked. For the picture only: it changes nothing about how the Pond runs. |
 | `dbt_project` | string | | Path to a dbt project directory. Makes this a dbt Pond: each model becomes a Ripple, and the Pond can't also define `@ripple` functions, SQL Ripples or static tables. Needs the `duckstring[dbt]` extra. |
 
@@ -171,9 +172,11 @@ The Catchment serves the App at `/apps/{name}/v{major}/` on its own port, and `/
 | `static` | string | | A directory of files the Catchment serves itself, such as a built frontend. A request for a file in it never reaches the process. An App needs `command`, `static` or both. |
 | `strip_path` | boolean | `true` | Whether requests reach the App with its base path removed, the convention `uvicorn --root-path` and WSGI servers expect. The base path is sent as `X-Forwarded-Prefix` either way. Set `false` for frameworks configured with the full path, such as Streamlit's `server.baseUrlPath`. |
 | `health` | string | | A path, below the base path, that answers `2xx` once the App is ready. Without it, the App is ready once its port accepts connections. |
+| `splash` | boolean | `true` | Whether a page a browser opens while no instance is ready gets a loading page until one is. `false` makes it wait for the instance instead, as every other request does. See [Building Apps](../guides/building_apps.md#starting-stopping-and-failures). |
 | `idle_timeout` | string | `"30m"` | How long without a request before the process stops, such as `"10m"` or `"1h"`. The next request starts it again. `"0"` keeps it running. |
-| `state` | string | `"local"` | `"local"` gives the App a directory on the Catchment's machine that survives restarts and redeploys, at `$DUCKSTRING_APP_STATE`. `"none"` gives it none, and is needed for more than one instance or for instances on other compute. |
-| `download` | string | | A command that writes the App's state for [`catchment download`](cli/catchment.md#download) and the state backup. Without it, the App's state isn't included in either. Not allowed with `state = "none"`. |
+| `state` | string | `"local"` | `"local"` gives the App a directory that survives restarts and redeploys, at `$DUCKSTRING_APP_STATE`. For an App with compute of its own, it's saved to the data root when an instance stops and restored when the next starts (see [State](../guides/building_apps.md#state)). `"none"` gives it none, and is needed for more than one instance. |
+| `download` | string | | A command that writes the App's state for [`catchment download`](cli/catchment.md#download), the state backup, and an App with compute of its own when it saves its state. Without it, the App's state isn't included in the first two, and the third copies the directory whole. Not allowed with `state = "none"`. |
+| `save_state_every` | string | | For an App with compute of its own, how often to save its state while it runs, such as `"15m"`, as well as when an instance stops. Needs `download`. |
 | `records` | boolean | `false` | Give each major line of the App its own [Records](../guides/records_and_media.md): a PostgreSQL schema and role named `{name}_v{major}`. Needs a name of lower-case letters, digits and underscores, starting with a letter or underscore, of at most 48 characters. |
 | `media` | boolean | `false` | Give each major line of the App its own [Media](../guides/records_and_media.md#keeping-files-in-media): a folder of files, on the Catchment's disk or in an object store. |
 | `migrate` | string | | A command that brings a new major line's copy of the previous line's Records and Media up to date. Only with `records` or `media`. See [New major versions](../guides/records_and_media.md#new-major-versions). |
@@ -182,7 +185,6 @@ The Catchment serves the App at `/apps/{name}/v{major}/` on its own port, and `/
 | `concurrency` | integer | `4` | The requests and active WebSockets one instance takes at once. Routing and scaling are measured against it. |
 | `connections` | integer | `concurrency` | The PostgreSQL connections one instance may hold to its Records. |
 | `stop_grace` | string | `"10s"` | How long a stopping instance has to exit after `SIGTERM` before it's killed. |
-| `edge` | string or list | | The [Edges](cli/edge.md) the App is published to at each deploy, by name, so they can serve its static files and start its instances without the Catchment. See [Edge storage](formats.md#edge-storage). |
 
 The process gets these environment variables:
 
@@ -194,6 +196,7 @@ The process gets these environment variables:
 | `DUCKSTRING_APP` | What [`duckstring.app.pond()`](python/app.md) reads to give the App a read-only handle on its Sources. |
 | `DUCKSTRING_RECORDS_URL` | With `records`, a PostgreSQL connection URL signing in as the line's role. |
 | `DUCKSTRING_MEDIA_URL` | With `media`, where the line's Media is: a local directory or an object-store URI. |
+| `DUCKSTRING_MEDIA_LINK_KEY` | With `media`, the key [`app.media_link`](python/app.md#media_link) signs links with. Never log it. |
 | `DUCKSTRING_APP_INSTANCE` | The instance's number. |
 | `DUCKSTRING_APP_CONCURRENCY` | The App's `concurrency`. |
 | `DUCKSTRING_APP_CONNECTIONS` | The App's `connections`, which [`records_pool()`](python/app.md#records_pool) sizes its pool to. |

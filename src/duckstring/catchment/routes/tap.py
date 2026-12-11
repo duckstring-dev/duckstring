@@ -17,13 +17,17 @@ router = APIRouter()
 
 class _TapBody(BaseModel):
     name: str
-    fresh_within_ms: int = 0
+    fresh_within_ms: int | None = None  # required: every Tap states the age its app accepts
 
 
 @router.post("/ponds/{name}/taps", dependencies=[auth.full])
 def add_tap(name: str, body: _TapBody, request: Request, major: int | None = None, version: str | None = None):
     """Add a Tap. The response carries its key, once: only a hash of it is kept. A Tap on an App has no key
     (``null``): it runs on the App's requests."""
+    if body.fresh_within_ms is None:
+        raise HTTPException(status_code=422, detail=(
+            "fresh_within_ms is required: how old the data may be before a query refreshes it. 0 refreshes on every "
+            "query, which keeps the pipeline running for as long as the app is in use"))
     key = _resolve(request, name, major, version)
     try:
         tap, secret = _driver(request).add_tap(key, body.name, fresh_within=timedelta(milliseconds=body.fresh_within_ms))

@@ -378,3 +378,28 @@ def test_a_ledger_from_before_versions_were_recorded_still_resumes(tmp_path):
     old.begin_run(T0, T0)
     old.ripple_completed("a", T0)
     assert DuckCore("p@1", con, parents, version="1.0.0").begin_run(T0, T0) == ["b"]
+
+
+def test_a_duck_ends_at_once_on_sigterm():
+    """A launcher stops a Duck with SIGTERM, and in a container the Duck is often PID 1, which no signal without a
+    handler ends: the Duck installs one, and it doesn't wait for work in flight (a busy pool thread here)."""
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    code = (
+        "import threading, time\n"
+        "from duckstring.duck.__main__ import _stop_on_sigterm\n"
+        "_stop_on_sigterm()\n"
+        "threading.Thread(target=time.sleep, args=(60,)).start()\n"
+        "print('ready', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    assert proc.stdout.readline().strip() == "ready"
+    started = time.monotonic()
+    proc.send_signal(signal.SIGTERM)
+    assert proc.wait(timeout=10) == 128 + signal.SIGTERM
+    assert time.monotonic() - started < 5
+    assert "stopped (signal 15)" in proc.stderr.read()

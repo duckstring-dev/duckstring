@@ -135,7 +135,7 @@ The Catchment's section of [`puddles.toml`](#puddlestoml), if any, is sent along
 
 The Catchment builds the Pond's [Python environment](../pond_toml.md#python-dependencies) if it declares one, then loads the Pond's code in it to find its Ripples. A deployment fails, and leaves any running copy of that version in place, if the environment can't be built or the code can't be imported. The error includes uv's output or the import traceback. A first deploy of a new environment can take a minute or more.
 
-An App that names an [Edge](edge.md) in `[app] edge` is published to that Edge's storage before the deploy takes effect, and the deploy prints the build each Edge received. If publishing fails, the deploy fails and the running version stays in place, unless `--edge-retry` is given. An Edge the Catchment doesn't define is skipped, and the App is published there once it's added.
+On a Catchment with [Edges](edge.md), an App is published to each Edge's storage before the deploy takes effect, and the deploy prints the build each Edge received. If publishing fails, the deploy fails and the running version stays in place, unless `--edge-retry` is given.
 
 | Option | Description |
 |---|---|

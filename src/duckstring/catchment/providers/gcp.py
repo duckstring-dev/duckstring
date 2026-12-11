@@ -26,12 +26,13 @@ CLOUDRUN = DeploySpec(
 )
 GCE = DeploySpec(
     fields=("zone", "service_account", "project", "image", "network", "subnetwork", "assign_public_ip", "pip_spec",
-            "disk_gb"),
+            "disk_gb", "spot"),
     env={
         "zone": "DUCKSTRING_GCE_ZONE", "service_account": "DUCKSTRING_GCE_SERVICE_ACCOUNT",
         "project": "DUCKSTRING_GCE_PROJECT", "image": "DUCKSTRING_GCE_IMAGE", "network": "DUCKSTRING_GCE_NETWORK",
         "subnetwork": "DUCKSTRING_GCE_SUBNETWORK", "assign_public_ip": "DUCKSTRING_GCE_ASSIGN_PUBLIC_IP",
         "pip_spec": "DUCKSTRING_GCE_PIP_SPEC", "disk_gb": "DUCKSTRING_GCE_DISK_GB",
+        "spot": "DUCKSTRING_GCE_SPOT",
     },
     required=("zone", "service_account"),
 )

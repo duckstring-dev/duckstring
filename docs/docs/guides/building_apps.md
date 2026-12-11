@@ -287,7 +287,16 @@ DuckDB's limit applies in each process. With gunicorn's `--workers 2`, each work
 
 ## State
 
-`state = "local"`, the default, gives the App a directory at `$DUCKSTRING_APP_STATE` for files of its own, such as a cache or a SQLite database. It survives restarts and redeploys, and is deleted when the App's major version is removed. It belongs to one machine, so an App with more than one instance, or on other compute, needs `state = "none"`.
+`state = "local"`, the default, gives the App a directory at `$DUCKSTRING_APP_STATE` for files of its own, such as a cache or a SQLite database. It survives restarts and redeploys, and is deleted when the App's major version is removed. Several instances would share it, so an App with more than one needs `state = "none"`.
+
+An App with compute of its own (`[pond] duck`, see [Scaling Apps](scaling_apps.md#instances-on-other-compute)) runs its one instance there or on the Catchment, so the directory moves with it through the data root. When an instance stops, its state directory is saved under `_apps/{name}/m{major}/` in the data root, as `[app] download` writes it when the App has that command, and otherwise whole. The next instance, on whichever machine, restores it before the App starts. A machine that stops without saving, such as one that crashes, loses what the App wrote since the last save. `save_state_every` saves while the App runs too, through `download`:
+
+```toml
+[app]
+command = "uvicorn main:app --port $PORT --root-path $DUCKSTRING_APP_PATH"
+download = "sqlite3 $DUCKSTRING_APP_STATE/app.db \".backup $DUCKSTRING_APP_DOWNLOAD/app.db\""
+save_state_every = "15m"
+```
 
 Data the App collects, and that Ponds, other instances or the App's next major version should see, belongs in [Records and Media](records_and_media.md) instead: tables in PostgreSQL and files, kept by the Catchment.
 
@@ -295,7 +304,9 @@ Data the App collects, and that Ponds, other instances or the App's next major v
 
 ## Starting, stopping and failures
 
-The first request starts the App's process, and that request waits until the App is ready: `health` answers with a `2xx`, or without `health`, the port accepts connections. The process stops after `idle_timeout` with no request in flight (default `30m`; `"0"` keeps it running), and also on a redeploy, a Kill, removal, and when the Catchment shuts down. An open WebSocket or a response still streaming counts as in flight.
+The first request starts the App's process, and that request waits until the App is ready: `health` answers with a `2xx`, or without `health`, the port accepts connections. A `health` path that runs a small query makes ready mean the App can read its data, not only that it is listening.
+
+A page a browser opens while the App is starting is the exception. If the App isn't ready within a second and a half, the browser gets a loading page, which reloads into the App once it is. The page is answered with a `503` and isn't cached, so a crawler or a link preview never takes it for the App. Requests the App's own pages make, form posts and WebSockets still wait for the App. Set `splash = false` in `[app]` for an App that shows its own loading state. The process stops after `idle_timeout` with no request in flight (default `30m`; `"0"` keeps it running), and also on a redeploy, a Kill, removal, and when the Catchment shuts down. An open WebSocket or a response still streaming counts as in flight.
 
 A process that exits on its own, or isn't ready within 60 seconds, counts as a failure. The App is started again on the next request up to `immediate_retries` times in a row, which is 1 unless `pond.toml` sets it. After that the App fails: an [alert](monitoring_and_failures.md#alerts) fires as for any failed Pond, and requests get a `503` until you bring it back with `duckstring control wake`, `duckstring app restart` or a redeploy.
 

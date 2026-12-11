@@ -128,7 +128,7 @@ Shows where Records live and, for the Catchment's own PostgreSQL, whether it's r
 | `--use` | `managed`, a PostgreSQL the Catchment runs (the default, started the first time an App needs it; install it with [`duckstring install postgres`](install.md)), or a `postgres://` URI whose user has `CREATEROLE` and `CREATEDB`. Credentials as `${secret:NAME}` or `${env:NAME}`. |
 | `--memory` | The managed PostgreSQL's memory, such as `1GB`, set aside from the memory Pond Runs share. Default 512 MB. |
 | `--listen` | The managed PostgreSQL's listen address. Default `127.0.0.1`. Connections from beyond the Catchment's machine must use TLS. |
-| `--host` | The address other machines reach it at, used in their connection URLs and the self-signed certificate. |
+| `--host` | The address other machines reach it at, used in their connection URLs and the self-signed certificate. For an external PostgreSQL, the address other machines use when it differs from the Catchment's own (a private address for the Catchment, a public one for App instances elsewhere). |
 | `--tls-cert`, `--tls-key` | A certificate and key to serve TLS with, as paths on the Catchment's machine. Without them, a self-signed certificate is made, whose SHA-256 fingerprint the command shows. |
 | `--reader-url` | Print a read-only connection URL for a client on another machine, such as a BI tool. Needs full access. |
 
@@ -204,7 +204,7 @@ Returns every Pond to its freshly deployed state: deletes all published data and
 
 A duct lets a Catchment consume Ponds from another Catchment. Each consumed Pond appears locally as a Pond Draw, which copies its data across when it changes and passes demand back upstream. Ducts are configured on the consuming Catchment, and the upstream Catchment must be registered with the CLI.
 
-A duct holds the upstream Catchment's credentials, so only connect Catchments that trust each other fully.
+A duct holds the upstream Catchment's credentials, so only connect Catchments that trust each other fully. An Edge Duct reads an [Edge Share](edge.md#share) instead, and holds only credentials to read the Share's storage and, optionally, the Share's key.
 
 ### `duct create`
 
@@ -213,6 +213,26 @@ duckstring catchment duct create UPSTREAM [-c NAME] [--sync]
 ```
 
 Creates a duct from the registered Catchment `UPSTREAM` into the consuming Catchment. `--sync` also draws every Pond the upstream exposes.
+
+### `duct edge`
+
+```bash
+duckstring catchment duct edge NAME STORAGE [-c NAME] [--request URL --key REF] [--sync]
+```
+
+Creates an Edge Duct, which draws from an [Edge Share](edge.md#share) instead of a Catchment. `STORAGE` is the Share's location in its Edge's storage, as an object-store URI (such as `s3://bucket/prefix/shares/open?endpoint=https://host&key_id=${secret:KEY}&secret=${secret:SECRET}`) or a directory, with credentials as [references](../formats.md#credential-references). The Share is read straight from there, so the Catchment that shares it is never called and neither side keeps the other awake. `NAME` is how the other duct commands refer to it, and `--sync` draws every line the Share holds.
+
+A Draw from an Edge Duct is as fresh as the Share. When local Ponds need fresher data, `--request` sends the request to the Catchment sharing it, with the Share's key from `--key` (a `${secret:NAME}` or `${env:NAME}` reference). Without them, the request waits until the Share catches up.
+
+The Share is read every time the duct is polled while a Draw waits on it, and otherwise every 5 minutes.
+
+### `duct check`
+
+```bash
+duckstring catchment duct check NAME [-c NAME]
+```
+
+Reads an Edge Duct's Share now, rather than at its next check. For a notification that the Share has changed, such as an object store's write event.
 
 ### `duct add`
 
@@ -236,7 +256,7 @@ Stops drawing a Pond and removes its Pond Draw.
 duckstring catchment duct sync UPSTREAM [-c NAME]
 ```
 
-Draws every Pond the upstream currently exposes.
+Draws every Pond the upstream currently exposes, or every line an Edge Share holds.
 
 ### `duct ls`
 

@@ -71,7 +71,8 @@ Creates or updates a pool. The Ponds assigned to a defined pool share one machin
 | `--memory` | Memory for a container backend, in MiB. |
 | `--instance-type`, `-t` | Machine type for a VM backend: an EC2 instance type, an Azure VM size or a Compute Engine machine type. |
 | `--region` | AWS region for an EC2 pool. Defaults to the Catchment's. |
-| `--min`, `--max`, `--keep-warm`, `--idle-timeout` | Scaling settings. They're stored with the pool, but automatic scaling isn't implemented yet. |
+| `--idle-timeout` | Seconds the pool's machine keeps running once no Duck is running on it. Defaults to `300`; `0` keeps it running. The next Run on the pool starts it again. |
+| `--min`, `--max`, `--keep-warm` | Scaling settings. They're stored with the pool, but automatic scaling isn't currently supported. |
 
 ### `pool rm`
 

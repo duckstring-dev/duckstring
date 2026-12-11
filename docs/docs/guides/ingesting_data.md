@@ -86,7 +86,23 @@ def ingest(pond):
 
 Pass the relation to `write_table` as shown. Don't refer to a Python variable by name in SQL (`FROM records`): DuckDB finds such variables by scanning the call stack, which is unreliable when Ripples run in parallel.
 
-Ripple code reads credentials from its environment. A Duck running on the Catchment's machine inherits the Catchment's environment variables, so set them where the Catchment starts. A Duck in the cloud doesn't inherit them, and gets cloud access from the identity it runs as instead: its task or instance role on AWS, its managed identity on Azure, or its service account on Google Cloud. See Cloud Compute on [AWS](cloud_compute_on_aws.md), [Azure](cloud_compute_on_azure.md) or [Google Cloud](cloud_compute_on_google_cloud.md).
+Ripple code reads credentials from its environment. List the ones a Pond reads in `pond.toml`, and store each in the Catchment's [secret store](../reference/cli/secret.md):
+
+```toml
+[pond]
+name = "shop"
+version = "1.0.0"
+type = "inlet"
+secrets = ["SHOP_DATABASE_URL"]
+```
+
+```bash
+duckstring secret set SHOP_DATABASE_URL
+```
+
+Each Run, the Catchment sends the Pond's Duck the current values, wherever the Duck runs, and the Duck sets them as environment variables. A changed secret reaches the next Run. A name missing from the store is taken from the Catchment's own environment, and one set in neither is named when the Pond is deployed and in `duckstring status --json` as `secrets_missing`. `duckstring pond run` reads them from your shell.
+
+For cloud services, a Duck in the cloud can use the identity it runs as instead: its task or instance role on AWS, its managed identity on Azure, or its service account on Google Cloud. See Cloud Compute on [AWS](cloud_compute_on_aws.md), [Azure](cloud_compute_on_azure.md) or [Google Cloud](cloud_compute_on_google_cloud.md).
 
 ## Choosing a table type
 

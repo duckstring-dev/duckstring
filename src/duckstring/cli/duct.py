@@ -3,6 +3,7 @@
 * ``open`` / ``close``: producer side, run on the upstream Catchment: open a Pond to demand from others.
 * ``create/destroy/sync/ls/add/remove``: consumer side: open a conduit into an upstream Catchment and choose
   which of its Ponds to draw.
+* ``edge/check``: consumer side: an Edge Duct, drawing from an Edge Share's storage (plans/edge-shares.md).
 
 A duct lives on the *consuming* Catchment (``-c`` / default). ``duct create {upstream}`` forwards the
 upstream's registration (URL + auth headers) so the consumer can dial it. See
@@ -98,6 +99,53 @@ def create(
         _sync(consumer_cfg, upstream, consumer_name)
 
 
+@app.command("edge")
+def edge(
+    name: str = typer.Argument(..., help="A name for the Edge Duct, used by the other duct commands."),
+    storage: str = typer.Argument(..., help="The Edge Share's storage: an object-store URI such as "
+                                            "'s3://bucket/prefix/shares/NAME?endpoint=https://host&key_id=${secret:KEY}"
+                                            "&secret=${secret:SECRET}', or a directory. Credentials are ${env:NAME} or "
+                                            "${secret:NAME} references."),
+    request: Optional[str] = typer.Option(None, "--request", help="Where requests for fresher data go: the source "
+                                                                  "Catchment's address. Only for a Share that takes "
+                                                                  "requests."),
+    key: Optional[str] = typer.Option(None, "--key", help="The Share's key, as a ${secret:NAME} or ${env:NAME} "
+                                                          "reference. Goes with --request."),
+    catchment: Optional[str] = _CATCHMENT,
+    sync: bool = typer.Option(False, "--sync", help="Also draw every line the Share holds."),
+) -> None:
+    """Create an Edge Duct: draw Pond lines from an Edge Share into this Catchment.
+
+    The Share is read straight from its storage, never through the Catchment that shares it, so neither side needs
+    the other awake. Without --request, a Refresh here waits for the Share to catch up.
+    """
+    from . import _http
+    from .config import resolve_catchment
+
+    consumer_name, cfg = resolve_catchment(catchment)
+    _http.post(
+        f"{cfg['url']}/api/duct", auth=cfg,
+        json={"origin": name, "remote_url": storage, "kind": "edge", "request_url": request, "request_key": key},
+    )
+    typer.echo(f"Edge Duct created: '{name}' → '{consumer_name}'.")
+    if sync:
+        _sync(cfg, name, consumer_name)
+
+
+@app.command("check")
+def check(
+    upstream: str = typer.Argument(..., help="The Edge Duct to read now."),
+    catchment: Optional[str] = _CATCHMENT,
+) -> None:
+    """Read an Edge Duct's Share now, rather than at its next check."""
+    from . import _http
+    from .config import resolve_catchment
+
+    _, cfg = resolve_catchment(catchment)
+    _http.post(f"{cfg['url']}/api/duct/{upstream}/check", auth=cfg)
+    typer.echo(f"Checking '{upstream}'.")
+
+
 @app.command("destroy")
 def destroy(
     upstream: str = typer.Argument(..., help="Upstream the duct draws from."),
@@ -117,7 +165,7 @@ def sync(
     upstream: str = typer.Argument(..., help="Upstream the duct draws from."),
     catchment: Optional[str] = _CATCHMENT,
 ) -> None:
-    """Draw every Pond the upstream Catchment exposes."""
+    """Draw every Pond the upstream Catchment exposes, or every line an Edge Share holds."""
     from .config import resolve_catchment
 
     consumer_name, cfg = resolve_catchment(catchment)
@@ -149,11 +197,12 @@ def ls(catchment: Optional[str] = _CATCHMENT) -> None:
         return
     table = Table(show_header=True, header_style="bold dim")
     table.add_column("Upstream", style="bold")
+    table.add_column("Kind")
     table.add_column("URL", style="dim")
     table.add_column("Draws")
     for d in ducts:
         draws = ", ".join(f"{p['pond']}@{p['major']}" for p in d["ponds"]) or "(none)"
-        table.add_row(d["origin"], d["remote_url"], draws)
+        table.add_row(d["origin"], d.get("kind", "catchment"), d["remote_url"], draws)
     Console().print(table)
 
 

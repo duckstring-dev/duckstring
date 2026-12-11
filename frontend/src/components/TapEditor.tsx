@@ -106,7 +106,7 @@ function useRun() {
 
 function AddTapModal({ pond, onClose }: { pond: Pond; onClose: () => void }) {
   const [name, setName] = useState('');
-  const [fresh, setFresh] = useState('0');
+  const [fresh, setFresh] = useState(''); // required: 0 is a choice (refresh on every query), never a default
   const [freshUnit, setFreshUnit] = useState<FreqUnit>('MINUTE');
   const [key, setKey] = useState<string | null>(null);
   const { busy, err, run } = useRun();
@@ -116,7 +116,7 @@ function AddTapModal({ pond, onClose }: { pond: Pond; onClose: () => void }) {
     run(async () => {
       const resp = await addTap(pond.id, {
         name: name.trim(),
-        fresh_within_ms: Math.max(0, parseInt(fresh, 10) || 0) * UNIT_SECONDS[freshUnit] * 1000,
+        fresh_within_ms: Math.max(0, parseInt(fresh, 10)) * UNIT_SECONDS[freshUnit] * 1000,
       });
       if (resp.key) setKey(resp.key);
       else onClose(); // a Tap on an App has no key: its requests run it
@@ -134,14 +134,17 @@ function AddTapModal({ pond, onClose }: { pond: Pond; onClose: () => void }) {
           </div>
           <div style={row}>
             <span style={lab}>Fresh within</span>
-            <input type="number" min="0" value={fresh} onChange={(e) => setFresh(e.target.value)} style={numInput} />
+            <input type="number" min="0" value={fresh} onChange={(e) => setFresh(e.target.value)} placeholder="e.g. 15" style={numInput} />
             <select value={freshUnit} onChange={(e) => setFreshUnit(e.target.value as FreqUnit)} style={selectInput}>
               {UNITS.map((u) => <option key={u.value} value={u.value}>{u.label}</option>)}
             </select>
           </div>
+          {fresh.trim() === '0' && (
+            <div style={{ fontSize: 11, color: '#a1a1aa' }}>0 refreshes on every query: the pipeline runs continuously while the app is in use.</div>
+          )}
           {err && <div style={{ fontSize: 11, color: THEME_DANGER, wordBreak: 'break-word' }}>{err}</div>}
           <div>
-            <AddButton onClick={add} disabled={busy || !name.trim()}>{busy ? 'Adding…' : 'Add'}</AddButton>
+            <AddButton onClick={add} disabled={busy || !name.trim() || !/^\d+$/.test(fresh.trim())}>{busy ? 'Adding…' : 'Add'}</AddButton>
           </div>
         </>
       )}

@@ -136,6 +136,23 @@ def test_an_external_uri_resolves_its_secrets(tmp_path, monkeypatch):
         "db.example.com", 6543, "apps", "s3cret", "require")
 
 
+def test_an_external_server_is_reached_as_its_uri_says_and_at_its_host_from_elsewhere(records):
+    from duckstring.catchment.records import HOST_SETTING, SETTING, parse_external
+
+    uri = "postgres://admin:pw@10.0.0.5:5433/postgres?sslmode=require&channel_binding=require"
+    assert parse_external(uri).channel_binding == "require"
+    assert "channel_binding=require" in parse_external(uri).conninfo()
+    records._set(SETTING, uri)
+    here = records.url("dash_v1", start=False)
+    assert here.startswith("postgresql://dash_v1:") and "@10.0.0.5:5433/postgres?" in here
+    assert here.endswith("?sslmode=require&channel_binding=require")
+    assert "@10.0.0.5:5433/" in records.url("dash_v1", start=False, remote=True, verify=True)  # no host set
+    records._set(HOST_SETTING, "records.example.com")
+    elsewhere = records.url("dash_v1", start=False, remote=True, verify=True)
+    assert "@records.example.com:5433/postgres?sslmode=require&channel_binding=require" in elsewhere
+    assert "@10.0.0.5:5433/" in records.url("dash_v1", start=False)
+
+
 @needs_pg
 @pytest.mark.timeout(60)
 def test_a_line_is_copied_whole_into_another(records):
@@ -230,3 +247,16 @@ def test_an_operators_certificate_is_served(tmp_path, records):
     assert got.stdout.strip() == "t", got.stderr
     with pytest.raises(RecordsError):
         records.configure(tls_cert=str(cert))  # the key goes with it
+
+
+def test_a_small_managed_postgresql_keeps_its_queries_within_its_memory():
+    """lean-catchment part 5: work_mem comes from what shared_buffers leaves, so every connection allowed can run a
+    query with two sorts within the memory set aside (a fixed 4 MB asked 200 MB of a 128 MB PostgreSQL)."""
+    from duckstring.catchment.records import max_connections_for, memory_settings
+
+    for mb in (64, 128, 256, 512, 2048, 8192):
+        memory = mb * 2**20
+        s = memory_settings(memory)
+        assert s["shared_buffers"] + 2 * max_connections_for(memory) * s["work_mem"] <= memory
+    assert 0.9 * 2**20 < memory_settings(128 * 2**20)["work_mem"] <= 2**20
+    assert memory_settings(512 * 2**20)["work_mem"] > 3 * 2**20  # about the 4 MB it was

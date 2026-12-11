@@ -22,7 +22,7 @@ from duckstring.edge.boot import Source, prepare, read_manifest
 
 # ─── helpers ───────────────────────────────────────────────────────────────────
 
-_SITE_TOML = '[pond]\nname = "site"\nversion = "1.0.0"\ntype = "app"\n\n[app]\nstatic = "out"\nedge = "cdn"\n'
+_SITE_TOML = '[pond]\nname = "site"\nversion = "1.0.0"\ntype = "app"\n\n[app]\nstatic = "out"\n'
 
 
 def _zip(files: dict[str, str]) -> bytes:
@@ -145,15 +145,21 @@ def test_storage_credentials_are_never_shown():
     assert "literal" not in shown and "${secret:K}" in shown and "endpoint=https://h" in shown
 
 
-def test_an_apps_edge_must_be_named_well(tmp_path):
+def test_an_app_never_names_an_edge():
     from duckstring.app import app_config
 
-    base = {"pond": {"type": "app"}, "app": {"command": "x"}}
-    assert app_config({**base, "app": {"command": "x", "edge": "cdn"}})["edge"] == ["cdn"]
-    assert app_config({**base, "app": {"command": "x", "edge": ["a", "b", "a"]}})["edge"] == ["a", "b"]
-    assert app_config(base)["edge"] == []
-    with pytest.raises(ValueError, match="edge"):
-        app_config({**base, "app": {"command": "x", "edge": ["bad name"]}})
+    with pytest.raises(ValueError, match="doesn't choose its Edge"):
+        app_config({"pond": {"type": "app"}, "app": {"command": "x", "edge": "cdn"}})
+
+
+def test_only_one_edge_has_compute(catchment_client, tmp_path):
+    catchment_client.post("/api/secrets", json={"name": "EDGE_TOKEN", "value": "t"})
+    body = {"storage": str(tmp_path / "a"), "compute": "https://a.example", "token": "${secret:EDGE_TOKEN}"}
+    (tmp_path / "a").mkdir()
+    assert catchment_client.post("/api/catchment/edges", json={"name": "a", **body}).status_code == 200
+    assert catchment_client.post("/api/catchment/edges", json={"name": "a", **body}).status_code == 200  # redefined
+    r = catchment_client.post("/api/catchment/edges", json={"name": "b", **body})
+    assert r.status_code == 422 and "one Edge has compute" in r.json()["detail"]
 
 
 # ─── deploy ────────────────────────────────────────────────────────────────────
@@ -177,7 +183,7 @@ def test_a_deploy_puts_the_apps_build_on_its_edge(catchment_client, tmp_path):
     with tarfile.open(b / "code.tar.gz") as tar:
         assert "pond.toml" in tar.getnames()
     entry = _app_edges(catchment_client)
-    assert entry == [{"edge": "cdn", "defined": True, "build": build, "published_at": manifest["published_at"],
+    assert entry == [{"edge": "cdn", "build": build, "published_at": manifest["published_at"],
                       "current": True, "error": None}]
     assert catchment_client.get("/api/catchment/edges").json()["edges"][0]["apps"] == ["site@1"]
     # The Catchment still serves the App itself until Edge compute exists.
@@ -206,11 +212,10 @@ def test_a_redeploy_in_place_makes_a_new_build_and_keeps_the_one_before(catchmen
     assert len(list(builds.iterdir())) == 2  # the current one and the one before it
 
 
-def test_an_undefined_edge_warns_and_is_published_once_added(catchment_client, tmp_path):
+def test_an_app_deployed_before_an_edge_is_published_once_it_is_added(catchment_client, tmp_path):
     r = _deploy(catchment_client, "site", _site())
     assert r.status_code == 200, r.text
-    assert "not defined" in r.json()["edges"]["cdn"]
-    assert _app_edges(catchment_client)[0]["defined"] is False
+    assert r.json()["edges"] == {} and _app_edges(catchment_client) == []
     _add_edge(catchment_client, tmp_path / "edge")  # wakes the worker, which may publish it first
     catchment_client.app.state.driver.reconcile_edges()
     assert _pointer(tmp_path / "edge")["name"] == "site"
@@ -256,12 +261,10 @@ def test_a_failed_pointer_is_retried(catchment_client, tmp_path, monkeypatch):
     assert _pointer(edge_dir)["name"] == "site"
 
 
-def test_removing_the_app_takes_it_off_the_edge_and_frees_the_edge(catchment_client, tmp_path):
+def test_removing_the_app_takes_it_off_the_edge(catchment_client, tmp_path):
     edge_dir = tmp_path / "edge"
     _add_edge(catchment_client, edge_dir)
     assert _deploy(catchment_client, "site", _site()).status_code == 200
-    r = catchment_client.delete("/api/catchment/edges/cdn")
-    assert r.status_code == 409 and "site@1" in r.json()["detail"]
     assert catchment_client.post("/api/ponds/site/sleep").status_code == 200  # an App's standing Wake
     r = catchment_client.delete("/api/ponds/site", params={"major": 1})
     assert r.status_code == 200, r.text
@@ -269,14 +272,14 @@ def test_removing_the_app_takes_it_off_the_edge_and_frees_the_edge(catchment_cli
     assert catchment_client.delete("/api/catchment/edges/cdn").status_code == 200
 
 
-def test_an_app_that_stops_selecting_an_edge_is_taken_off_it(catchment_client, tmp_path):
+def test_removing_an_edge_takes_its_apps_off_it(catchment_client, tmp_path):
     edge_dir = tmp_path / "edge"
     _add_edge(catchment_client, edge_dir)
     assert _deploy(catchment_client, "site", _site()).status_code == 200
-    toml = _SITE_TOML.replace('edge = "cdn"\n', "")
-    assert _deploy(catchment_client, "site", _site(toml=toml), version="1.0.1").status_code == 200
-    catchment_client.app.state.driver.reconcile_edges()
-    assert not (edge_dir / "apps" / "site" / "m1").exists()
+    assert _pointer(edge_dir)["name"] == "site"
+    assert catchment_client.delete("/api/catchment/edges/cdn").status_code == 200
+    assert not (edge_dir / "apps" / "site" / "m1" / "current.json").exists()
+    assert _app_edges(catchment_client) == []
 
 
 # ─── the environment overlay, and starting from storage ───────────────────────
@@ -300,7 +303,7 @@ HTTPServer(("127.0.0.1", int(os.environ["PORT"])), H).serve_forever()
 '''
 
 _PY_TOML = ('[pond]\nname = "py"\nversion = "1.0.0"\ntype = "app"\n\n[sources]\nsales = "1.0.0?"\n\n'
-            '[app]\ncommand = "python serve.py"\nedge = "cdn"\n')
+            '[app]\ncommand = "python serve.py"\n')
 
 
 def _fake_overlay(calls: list):

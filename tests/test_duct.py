@@ -85,7 +85,8 @@ def test_add_duct_pond_materialises_a_draw(tmp_path):
     assert d.state.ponds["sales@1"].is_draw
     assert "sales@1.draw" in d.state.ripple_states  # the transfer ripple
     assert d.list_ducts() == [
-        {"origin": "up", "remote_url": "http://up", "ponds": [{"pond": "sales", "major": 1, "incremental": False}]}
+        {"origin": "up", "kind": "catchment", "remote_url": "http://up", "request_url": None,
+         "ponds": [{"pond": "sales", "major": 1, "incremental": False}]}
     ]
     # Auth is never returned to a client, but the poller can resolve it.
     assert d.duct_targets()[0]["auth"] == {"Authorization": "Bearer x"}

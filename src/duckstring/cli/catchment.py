@@ -451,7 +451,9 @@ def records(
     listen: Optional[str] = typer.Option(
         None, "--listen", help="A managed PostgreSQL's listen address (127.0.0.1 unless something on another "
                                "machine needs it; beyond this machine connections must use TLS)."),
-    host: Optional[str] = typer.Option(None, "--host", help="The address another machine reaches it at."),
+    host: Optional[str] = typer.Option(
+        None, "--host", help="The address another machine reaches it at (for an external PostgreSQL too, when "
+                             "other machines reach it at another address than the Catchment does)."),
     tls_cert: Optional[str] = typer.Option(
         None, "--tls-cert", help="A certificate to serve TLS with (a path on the Catchment's machine); without one a "
                                  "self-signed certificate is made."),

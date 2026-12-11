@@ -14,17 +14,18 @@ before the request reaches the App.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import html
 import re
 import time
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, Form, Request, WebSocket
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
-from ..app import base_path, static_file
+from ..app import MEDIA_LINK_PATH, SPLASH_PATH, base_path, media_link_signature, static_file
 from ..keys import pond_key
 from . import auth
 from .app_supervisor import AppUnavailable
@@ -145,6 +146,81 @@ def _resolve(rest: str) -> tuple[int | None, str | None]:
     return int(m.group(1)), m.group(2)
 
 
+def _on_edge(request: Request, view: dict, below: str) -> Response | None:
+    """An App its Edge runs (plans/edge-apps.md): the Catchment starts no instance of it. A request is redirected to
+    the Edge's address when it has one elsewhere, and is otherwise refused naming the Edge."""
+    edge = view.get("edge")
+    if edge is None:
+        return None
+    url = edge.get("url")
+    if url and urlsplit(url).netloc != request.headers.get("host", ""):
+        query = f"?{request.url.query}" if request.url.query else ""
+        return RedirectResponse(f"{url}{base_path(view['name'], view['major'])}/{below}{query}", status_code=307)
+    return Response(f"the App is served by Edge {edge['name']}\n", status_code=503, media_type="text/plain")
+
+
+# ─── the loading page ───────────────────────────────────────────────────────────────────────────────────────────
+# A page a browser opens (or a frame loads) while no instance of the App is ready starts one and waits a moment; if
+# it isn't ready by then the browser gets Duckstring's loading page, which polls the App's SPLASH_PATH and reloads
+# once it is. Everything else (an App's own calls, posts, WebSockets) waits for the instance as before. `[app]
+# splash = false` turns it off.
+
+SPLASH_GRACE_S = 1.5  # a start quicker than this goes straight to the page, without the loading page's flash
+_NOT_A_PAGE = re.compile(r"\.(js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|json|csv|parquet|pdf|zip|txt|xml)$",
+                         re.I)
+_starts: dict[str, asyncio.Task] = {}  # the latest background start per App, kept until it ends
+_SPLASH: str | None = None
+
+
+def _is_page(request: Request) -> bool:
+    return (request.method == "GET" and request.headers.get("sec-fetch-dest") in ("document", "iframe")
+            and "text/html" in request.headers.get("accept", "") and not _NOT_A_PAGE.search(request.url.path)
+            and request.query_params.get("__ds_raw") != "1")
+
+
+def _start_in_background(supervisor, key: str) -> asyncio.Task:
+    """Start an instance (or find the one starting) without holding a request on it."""
+    task = _starts.get(key)
+    if task is not None and not task.done():
+        return task
+    task = asyncio.ensure_future(supervisor.acquire(key))
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())  # a failure shows on the reload, not in the log
+    _starts[key] = task
+    return task
+
+
+def splash_html(name: str, major: int, *, title: str, subtitle: str, progress: float = 0.3) -> str:
+    global _SPLASH
+    if _SPLASH is None:
+        _SPLASH = (Path(__file__).parent / "splash.html").read_text()
+    out = _SPLASH
+    for k, v in (("name", name), ("title", title), ("subtitle", subtitle),
+                 ("base", base_path(name, major)), ("progress", f"{max(0.0, min(0.95, progress)):.2f}")):
+        out = out.replace("{{" + k + "}}", html.escape(v))
+    return out
+
+
+def _splash(name: str, major: int) -> Response:
+    return HTMLResponse(splash_html(name, major, title="Waking Up", subtitle=""),
+                        status_code=503, headers={"Retry-After": "2", "Cache-Control": "no-store"})
+
+
+def _splash_status(supervisor, key: str) -> Response:
+    """The loading page's poll: whether the App is ready, starting one if nothing is on its way. A start that
+    failed answers ready, so the page reloads into the App's own error."""
+    headers = {"Cache-Control": "no-store"}
+    if supervisor.ready_now(key):
+        return JSONResponse({"ready": True}, headers=headers)
+    task = _starts.get(key)
+    if task is not None and task.done() and (task.cancelled() or task.exception() is not None):
+        _starts.pop(key, None)
+        return JSONResponse({"ready": True}, headers=headers)
+    if not supervisor.starting(key):
+        _start_in_background(supervisor, key)
+    return JSONResponse({"ready": False, "progress": 0.6, "ceiling": 0.9, "title": "Waking Up", "sub": ""},
+                        headers=headers)
+
+
 def _unavailable(exc: AppUnavailable) -> Response:
     return Response(exc.message + "\n", status_code=exc.status, media_type="text/plain")
 
@@ -154,9 +230,49 @@ async def app_root(name: str):
     return RedirectResponse(f"/apps/{quote(name)}/", status_code=307)
 
 
+_MEDIA_LINK = re.compile(r"v(\d+)/" + re.escape(MEDIA_LINK_PATH) + r"/(.+)")
+
+
+def _media_link(request: Request, name: str, major: int, path: str) -> Response:
+    """A signed Media link (``duckstring.app.media_link``): the signature is the permission, so no key is asked
+    for, and the file comes from the line's Media without reaching the App."""
+    import mimetypes
+
+    from .media import MediaError, clean_path
+
+    driver = request.app.state.driver
+    try:
+        expires = int(request.query_params.get("e", ""))
+        rel = clean_path(path)  # the path parameter arrives decoded
+    except (ValueError, MediaError):
+        return Response("not a Media link\n", status_code=404, media_type="text/plain")
+    if expires < time.time():
+        return Response("this link has expired\n", status_code=403, media_type="text/plain")
+    if driver.app_view(pond_key(name, major)) is None:
+        return Response("no such App\n", status_code=404, media_type="text/plain")
+    try:
+        key = driver.media.link_key(name, major)
+    except MediaError:
+        return Response("no such App\n", status_code=404, media_type="text/plain")
+    if not hmac.compare_digest(request.query_params.get("s", ""), media_link_signature(key, rel, expires)):
+        return Response("not a valid link\n", status_code=403, media_type="text/plain")
+    try:
+        size = driver.media.size(name, major, rel)
+    except (FileNotFoundError, MediaError):
+        return Response("no such file\n", status_code=404, media_type="text/plain")
+    headers = {"Content-Length": str(size), "Cache-Control": f"private, max-age={max(0, int(expires - time.time()))}"}
+    kind = mimetypes.guess_type(rel)[0] or "application/octet-stream"
+    if request.method == "HEAD":
+        return Response(status_code=200, headers=headers, media_type=kind)
+    return StreamingResponse(driver.media.read(name, major, rel), headers=headers, media_type=kind)
+
+
 @router.api_route("/apps/{name}/{rest:path}",
                   methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
 async def forward(request: Request, name: str, rest: str):
+    link = _MEDIA_LINK.fullmatch(rest)
+    if link is not None and request.method in ("GET", "HEAD"):
+        return _media_link(request, name, int(link.group(1)), link.group(2))
     ok, strip_bearer = _allowed(request)
     if not ok:
         return _denied(request)
@@ -177,6 +293,24 @@ async def forward(request: Request, name: str, rest: str):
     view = driver.app_view(key)
     if view is None:
         return Response("no such App\n", status_code=404, media_type="text/plain")
+    elsewhere = _on_edge(request, view, below)
+    if elsewhere is not None:
+        return elsewhere
+
+    supervisor = request.app.state.app_supervisor
+    splash = bool(view["app"].get("splash", True) and view["app"]["command"])
+    if splash and below == SPLASH_PATH and request.method == "GET":
+        return _splash_status(supervisor, key)
+    inst = None
+    if splash and _is_page(request) and not supervisor.ready_now(key):
+        task = _start_in_background(supervisor, key)
+        done, _ = await asyncio.wait({task}, timeout=SPLASH_GRACE_S)
+        if not done:
+            return _splash(name, major)
+        try:
+            inst = task.result()
+        except AppUnavailable as exc:
+            return _unavailable(exc)
 
     static = _static_file(request.app.state.root, view, below)
     if static is not None and request.method in ("GET", "HEAD"):
@@ -184,11 +318,11 @@ async def forward(request: Request, name: str, rest: str):
         # without a header a cache in front of the Catchment applied its own lifetime.
         return FileResponse(static, headers={"Cache-Control": "no-cache"})
 
-    supervisor = request.app.state.app_supervisor
-    try:
-        inst = await supervisor.acquire(key, prefer=_sticky(request, view))
-    except AppUnavailable as exc:
-        return _unavailable(exc)
+    if inst is None:
+        try:
+            inst = await supervisor.acquire(key, prefer=_sticky(request, view))
+        except AppUnavailable as exc:
+            return _unavailable(exc)
     await _run_taps(driver, key)
     return await _forward_http(request, supervisor, inst, strip_bearer, view)
 
@@ -318,7 +452,7 @@ async def forward_websocket(websocket: WebSocket, name: str, rest: str):
         return
     key = pond_key(name, major)
     view = driver.app_view(key)
-    if view is None:
+    if view is None or view.get("edge") is not None:  # none, or its Edge runs it (a socket can't follow a redirect)
         await websocket.close(code=1008)
         return
     supervisor = websocket.app.state.app_supervisor

@@ -231,6 +231,10 @@ class Storage:
 
 
 
+# Serialises ObjectStorage.duckdb_setup (see there).
+_DUCKDB_SETUP = threading.Lock()
+
+
 def _s3_endpoint(params: dict) -> str | None:
     """An S3-compatible endpoint override (MinIO, Ceph, R2, moto), from the URI's ``?endpoint=`` or the
     ``DUCKSTRING_S3_ENDPOINT`` environment. Absent for real AWS, which addresses buckets by region."""
@@ -391,11 +395,16 @@ class ObjectStorage(Storage):
         self.base = base.rstrip("/")
         self.params = dict(params or {})
         self._fs = None  # lazily created fsspec filesystem
+        self._fs_generation = -1  # the fetched credentials it was made with (credentials_url)
 
     # ─── fsspec ──────────────────────────────────────────────────────────────────
 
     @property
     def fs(self):
+        if self._fs is not None and self.params.get("credentials_url"):
+            _fetched_s3_credentials(self.params)  # re-fetched when their life runs short
+            if self._fs_generation != _token_generation:
+                self._fs = None  # the filesystem holds the previous ones
         if self._fs is None:
             import fsspec
 
@@ -421,6 +430,11 @@ class ObjectStorage(Storage):
                         opts.setdefault("client_kwargs", {})["region_name"] = credentials.resolve(v)
                 elif k in ("key", "key_id", "secret", "token", "account_name", "account_key", "anon"):
                     opts[_FSSPEC_OPT.get(k, k)] = credentials.resolve(v)
+            if protocol == "s3" and self.params.get("credentials_url"):
+                fetched = _fetched_s3_credentials(self.params)
+                opts.update(key=fetched["key_id"], secret=fetched["secret"], token=fetched.get("session_token"),
+                            skip_instance_cache=True)
+                self._fs_generation = _token_generation
             if protocol == "s3":
                 endpoint = _s3_endpoint(self.params)
                 if endpoint:
@@ -589,6 +603,9 @@ class ObjectStorage(Storage):
         if scheme in _GCS_SCHEMES and _gcs_uses_google(self.params):
             _google_token(self.params.get("credentials"))
             return _token_generation
+        if scheme in ("s3", "s3a") and self.params.get("credentials_url"):
+            _fetched_s3_credentials(self.params)
+            return _token_generation
         if scheme in _AZURE_SCHEMES and "PROVIDER access_token" in " ".join(
                 _azure_secret_body(self.base, {k.lower(): v for k, v in self.params.items()})):
             return _token_generation
@@ -598,7 +615,15 @@ class ObjectStorage(Storage):
         """Load DuckDB's ``httpfs`` (or ``azure``) extension and register a secret so ``COPY``/``read_parquet``
         reach the bucket or container. Mirrors the object-store egress driver. With no explicit key the
         ambient credentials are used (the AWS chain, Google's application default credentials, the Azure
-        default chain); the secret-``CREATE`` error is masked so it can never echo a credential value."""
+        default chain); the secret-``CREATE`` error is masked so it can never echo a credential value.
+
+        One at a time in a process: a secret belongs to the DuckDB instance, which every cursor of a connection (an
+        App's threads) and every connection to one database file (a Duck's Ripples) share, and two creating it at
+        once fail with a catalog write-write conflict."""
+        with _DUCKDB_SETUP:
+            self._duckdb_setup(con)
+
+    def _duckdb_setup(self, con) -> None:
         from .egress import credentials
 
         scheme = urlsplit(self.base).scheme.lower()
@@ -636,7 +661,12 @@ class ObjectStorage(Storage):
         # to address the bucket — without it an S3 read fails with "in region ''".
         region = self.params.get("region") or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
         try:
-            if key and secret:
+            if self.params.get("credentials_url"):
+                fetched = _fetched_s3_credentials(self.params)
+                bits += [f"KEY_ID '{fetched['key_id']}'", f"SECRET '{fetched['secret']}'"]
+                if fetched.get("session_token"):
+                    bits.append(f"SESSION_TOKEN '{fetched['session_token']}'")
+            elif key and secret:
                 bits.append(f"KEY_ID '{credentials.resolve(key)}'")
                 bits.append(f"SECRET '{credentials.resolve(secret)}'")
             else:
@@ -846,6 +876,63 @@ _TOKEN_MIN_LIFE_S = 40 * 60
 _google_lock = threading.Lock()
 _google_creds: dict[str, object] = {}
 _token_generation = 0
+
+
+# S3 credentials fetched from a URL (`credentials_url=`, with `credentials_token=` a reference to its bearer token):
+# short-lived keys someone else mints, such as Duckstring Cloud's read-only ones for an Edge Share. The endpoint
+# answers a POST with {key_id, secret, session_token?, expires_at?}; they are fetched again with
+# _FETCHED_MIN_LIFE_S of their life left, or every _FETCHED_DEFAULT_LIFE_S without an expiry.
+_FETCHED_MIN_LIFE_S = 10 * 60
+_FETCHED_DEFAULT_LIFE_S = 15 * 60
+_fetched_lock = threading.Lock()
+_fetched: dict[tuple[str, str], tuple[dict, float]] = {}
+
+
+def _fetched_s3_credentials(params: dict) -> dict:
+    """The S3 credentials ``params["credentials_url"]`` hands out, cached until little of their life is left.
+    Errors name the URL's host, never the token or a key."""
+    global _token_generation
+    import httpx
+
+    from .egress import credentials
+
+    url = credentials.resolve(params["credentials_url"]).strip()
+    token = credentials.resolve(params["credentials_token"]) if params.get("credentials_token") else ""
+    key = (url, token)
+    with _fetched_lock:
+        held = _fetched.get(key)
+        if held and held[1] - time.time() > _FETCHED_MIN_LIFE_S:
+            return held[0]
+        host = urlsplit(url).netloc or url
+        try:
+            res = httpx.post(url, headers={"Authorization": f"Bearer {token}"} if token else {}, timeout=30.0)
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"couldn't fetch storage credentials from {host}: {type(exc).__name__}") from None
+        if res.status_code >= 400:
+            detail = ""
+            try:
+                detail = str(res.json().get("detail") or res.json().get("error") or "")[:200]
+            except ValueError:
+                pass
+            raise RuntimeError(f"{host} refused storage credentials: HTTP {res.status_code}"
+                               + (f" ({detail})" if detail else ""))
+        try:
+            body = res.json()
+            fetched = {"key_id": str(body["key_id"]), "secret": str(body["secret"]),
+                       "session_token": str(body["session_token"]) if body.get("session_token") else None}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise RuntimeError(f"{host} answered without storage credentials (key_id and secret)") from None
+        until = time.time() + _FETCHED_DEFAULT_LIFE_S
+        if body.get("expires_at"):
+            from datetime import datetime
+
+            try:
+                until = datetime.fromisoformat(str(body["expires_at"]).replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                pass
+        _fetched[key] = (fetched, until)
+        _token_generation += 1
+        return fetched
 
 
 def _gcs_uses_google(params: dict) -> bool:

@@ -12,6 +12,11 @@ One async task. Each cycle, per duct:
 
 Demand flows up; data flows down. The poller is the Draw's "Duck" — Draws are never run by a
 subprocess. See plans/cross-catchment-ducts.md.
+
+An Edge Duct (plans/edge-shares.md) draws from an Edge Share instead: the poller reads each line's
+``freshness.json`` from the Share's storage (every cycle while a Draw waits on it, else every
+``EDGE_IDLE_POLL_S`` or when :meth:`Driver.check_duct` asks), lands its files from there, and sends a
+Draw's unmet demand to the Duct's request address when it has one. It never holds a connection open.
 """
 
 from __future__ import annotations
@@ -28,6 +33,9 @@ from .registry import landing_root, pond_data_dir
 _MAX_WAIT = 25.0  # ceiling on a held wait (refresh baselines / survive a silently-dropped connection)
 _ERR_BACKOFF = 2.0  # after a failed wait, pause before re-issuing so an unreachable upstream isn't hammered
 _DOWN_STATES = {"failed", "killed", "blocked"}
+EDGE_IDLE_POLL_S = 300.0  # an Edge Duct with nothing waiting reads its Share this often
+EDGE_WAIT_POLL_S = 10.0  # and with a Draw waiting on it, this often
+_REQUEST_TIMEOUT = 30.0
 
 
 def _parse_f(value: str | None) -> datetime | None:
@@ -104,7 +112,13 @@ async def poll_once(driver, root, client: httpx.AsyncClient, solicited: dict | N
     # mid-run and trigger a spurious second run at the same freshness.
     if solicited is None:
         solicited = {}
-    targets = driver.duct_targets()
+    all_targets = driver.duct_targets()
+    if not all_targets:
+        return
+    edge = [d for d in all_targets if d.get("kind") == "edge"]
+    targets = [d for d in all_targets if d.get("kind") != "edge"]
+    if edge:
+        await _poll_edge(driver, root, client, edge, solicited)
     if not targets:
         return
 
@@ -174,6 +188,94 @@ async def poll_once(driver, root, client: httpx.AsyncClient, solicited: dict | N
 
 
 _warned_old: set[str] = set()  # origins already warned about as predating Refresh (once per process)
+_edge_checked: dict[str, float] = {}  # Edge Duct origin → when its Share was last read (monotonic)
+_edge_share: dict[str, str] = {}  # Edge Duct origin → its Share's name, from share.json
+
+
+async def _poll_edge(driver, root, client: httpx.AsyncClient, ducts: list[dict], solicited: dict) -> None:
+    """One cycle for the Edge Ducts: read the Shares that are due, land pending transfers, send requests."""
+    import time
+
+    from ..edge.share import land, line_data, line_freshness
+    from ..storage import get_storage
+
+    checks = driver.take_duct_checks()
+    wanted = {d["key"]: d for d in driver.draws() if d["demand"] is not None}
+    now = time.monotonic()
+    for duct in ducts:
+        origin = duct["origin"]
+        keys = [f"{m['name']}@{m['major']}" for m in duct["members"]]
+        due = (None in checks or origin in checks or any(k in wanted for k in keys)
+               or now - _edge_checked.get(origin, float("-inf")) >= EDGE_IDLE_POLL_S)
+        if not due:
+            continue
+        _edge_checked[origin] = now
+        try:
+            share = get_storage(duct["remote_url"])
+        except Exception as exc:  # noqa: BLE001 - a bad URI or an unset credential: every line is down
+            print(f"[poller] Edge Duct {origin}: {exc}", flush=True)
+            for k in keys:
+                driver.observe_remote(k, None, down=True)
+            continue
+        for m, k in zip(duct["members"], keys, strict=True):
+            try:
+                fresh = await asyncio.to_thread(line_freshness, share, m["name"], m["major"])
+            except Exception:  # noqa: BLE001 - unreachable: the Draw is down until it reads again
+                driver.observe_remote(k, None, down=True)
+                solicited.pop(k, None)
+                continue
+            if fresh is None:  # nothing delivered yet
+                driver.observe_remote(k, None, down=False)
+                continue
+            driver.observe_remote(k, _parse_f(fresh.get("freshness")), down=False, version=fresh.get("version"))
+
+    by_key = {f"{m['name']}@{m['major']}": d for d in ducts for m in d["members"]}
+    for t in driver.take_transfers():
+        duct = by_key.get(t["key"])
+        if duct is None:  # a Catchment Duct's: the rest of poll_once lands it
+            driver.requeue_transfer(t["key"], t["f"])
+            continue
+        try:
+            source = line_data(get_storage(duct["remote_url"]), t["name"], t["major"])
+            dest = pond_data_dir(root, t["name"], t["major"], landing_root(getattr(driver, "data_root", None)))
+            dest.mkdir()
+            await asyncio.to_thread(land, source, dest)
+            driver.complete_draw_transfer(t["key"], t["f"])
+        except Exception as exc:  # noqa: BLE001 - fails the transfer (blocks downstream)
+            driver.fail_draw_transfer(t["key"], t["f"], f"landing from the Edge Share failed: {exc}")
+
+    for key, d in wanted.items():
+        duct = by_key.get(key)
+        if duct is None or not duct.get("request_url") or solicited.get(key) == d["demand"]:
+            continue
+        try:
+            await _send_request(client, duct, d)
+            solicited[key] = d["demand"]
+        except Exception as exc:  # noqa: BLE001 - not recorded: sent again next cycle
+            print(f"[poller] request to {duct['request_url']} for {key}: {exc}", flush=True)
+
+
+async def _send_request(client: httpx.AsyncClient, duct: dict, draw: dict) -> None:
+    """Ask an Edge Share's source for a line at least as fresh as the Draw's demand."""
+    from urllib.parse import quote, urlsplit
+
+    from ..edge.share import manifest
+    from ..egress import credentials
+    from ..storage import get_storage
+
+    origin = duct["origin"]
+    share = _edge_share.get(origin)
+    if share is None:
+        found = await asyncio.to_thread(manifest, get_storage(duct["remote_url"]))
+        share = (found or {}).get("share") or urlsplit(duct["remote_url"]).path.rstrip("/").rsplit("/", 1)[-1]
+        _edge_share[origin] = share
+    headers = {}
+    if duct.get("request_key"):
+        headers["Authorization"] = f"Bearer {credentials.resolve(duct['request_key'])}"
+    resp = await client.post(f"{duct['request_url']}/api/shares/{quote(share, safe='')}/refresh", headers=headers,
+                             json={"pond": draw["name"], "major": draw["major"], "at": draw["demand"]},
+                             timeout=_REQUEST_TIMEOUT)
+    resp.raise_for_status()
 
 
 def _speaks_refresh(status: dict | None) -> bool:
@@ -205,7 +307,14 @@ async def _wait_for_change(driver, client: httpx.AsyncClient, wake: asyncio.Even
     once), or a ceiling elapses. Then return — ``poll_once`` does the actual observe/transfer/solicit."""
     targets = driver.duct_targets()
     tasks: list[asyncio.Task] = []
+    timeout = _MAX_WAIT
     for duct in targets:
+        if duct.get("kind") == "edge":
+            # Storage has nothing to hold a wait on: read it again soon while a Draw waits on it.
+            keys = {f"{m['name']}@{m['major']}" for m in duct["members"]}
+            if any(d["demand"] is not None and d["key"] in keys for d in driver.draws()):
+                timeout = min(timeout, EDGE_WAIT_POLL_S)
+            continue
         for m in duct["members"]:
             # Pass both the freshness baseline and the last-known down-state: the wait returns only on
             # a CHANGE (freshness advance or a down transition), so a durably-blocked upstream holds the
@@ -218,7 +327,7 @@ async def _wait_for_change(driver, client: httpx.AsyncClient, wake: asyncio.Even
     wake_task = asyncio.ensure_future(wake.wait())
     tasks.append(wake_task)
     try:
-        await asyncio.wait(tasks, timeout=_MAX_WAIT, return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait(tasks, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
     finally:
         for t in tasks:
             if not t.done():

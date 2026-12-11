@@ -65,6 +65,7 @@ from ..trickle_io import first_row
 from . import app_scaling, providers
 from .edges import EdgesMixin
 from .puddles import PuddlesMixin
+from .shares import SharesMixin
 from .taps import TapsMixin
 
 _log = logging.getLogger("duckstring.catchment")
@@ -110,7 +111,11 @@ def _memory_budget() -> int:
     limit = _container_memory_limit()
     if limit is not None:
         physical = min(physical, limit)
-    return max(int(physical * 0.8) - 2 * 10**9, 10**9)
+    # What the slots' DuckDB limits don't cover: the Catchment (about 90 MB idle), each Duck's process (about 70 MB
+    # before DuckDB holds anything), the OS and the allocators' slack. 2 GB from 8 GB up; a quarter of a smaller
+    # machine, where 2 GB left a 2 to 4 GB machine one Duck's worth or less (measured 2026-12-09, plans/memory-budget.md).
+    reserve = min(2 * 10**9, physical // 4)
+    return max(int(physical * 0.8) - reserve, _MIN_DUCKDB_GRANT)
 
 
 # Where a container's memory limit is (cgroup v2, then v1). Inside a container sysconf reports the host's memory
@@ -151,6 +156,12 @@ _STARTUP_GRACE = {"catchment": timedelta(seconds=60), "fargate": timedelta(minut
 # grace means a Pond running on any sub-grace cadence is never reaped (so never races); truly idle
 # Ponds still reap. A duct exposed this by driving _process — hence _reap_idle — far more often.
 _REAP_GRACE = timedelta(seconds=30)
+# A Spout delivered by its Source's Duck (lean-catchment part 2): how long the Catchment waits for the report, and
+# how long a Spout the Duck failed to deliver is delivered by the Catchment instead.
+_DUCK_DELIVERY_TIMEOUT = timedelta(minutes=30)
+_SPOUT_HERE_FOR = timedelta(hours=1)
+# A Run whose Duck's machine is preempted more times than this fails as a lost Duck (lean-catchment part 6).
+_PREEMPTION_LIMIT = 5
 
 
 def _now() -> datetime:
@@ -408,7 +419,7 @@ def _draw_version_ok(version: str | None, major: int) -> bool:
         return False
 
 
-class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
+class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
     def __init__(self, db, root, base_url: str | None, launcher, data_root: str | None = None):
         self.db = db
         self.root = root
@@ -471,6 +482,14 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
         # Spouts asked to resync: their next job reads from the beginning, past the destination's own
         # watermark (in memory: a restart before the delivery makes it an ordinary Force).
         self._resync_spouts: set[str] = set()
+        # Spout deliveries handed to their Source's Duck (lean-catchment part 2): {(spout key, f): {"source", "sent",
+        # "job"}} until its ``spout`` event. In memory: a restart re-dispatches the Spout's Run.
+        self._duck_deliveries: dict[tuple[str, str], dict] = {}
+        # Preemptions of a Pond's Duck machine per Run ({(pond, f): count}): re-run, up to _PREEMPTION_LIMIT.
+        self._preemptions: dict[tuple[str, str], int] = {}
+        # Spouts a Duck failed to deliver, delivered here for a while after: {spout key: when}. A destination the
+        # Duck's network can't reach would otherwise fail on the Duck every Run.
+        self._spouts_here: dict[str, datetime] = {}
         # Alerts (see plans/alerts.md): a thread-safe callback that wakes the alert worker when a delivery
         # is enqueued (None = no worker, e.g. NoopLauncher tests). _alerted_failures tracks keys we've fired
         # a failure/contract/spout alert for → their recovery is emitted centrally in _process when they
@@ -492,6 +511,11 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
         # Edges (catchment/edges.py): App lines a deploy is publishing (the worker leaves them), and its wake-up.
         self._edge_deploying: set[str] = set()
         self._edge_wake = None
+        # Copies of Sources onto Edges (plans/edge-apps.md): runs waiting for the egress worker, each Edge's reported
+        # activity per App line ({(edge, key): counts}, in memory) and the last error sending an Edge its state.
+        self._pending_copies: list[tuple[str, datetime]] = []
+        self.edge_activity: dict[tuple[str, str], dict] = {}
+        self._edge_sync_errors: dict[str, str] = {}
         # A counter that bumps ONLY when the published data / served catalog changes (a run publishes, a
         # deploy/reset/remove, a data-root switch) — NOT on every engine tick like state_version. The
         # serving connection cache keys on this so it stays warm across ticks instead of rebuilding (and,
@@ -550,6 +574,7 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
         with self.lock:
             self.data_version = getattr(self, "data_version", 0) + 1  # topology/catalog changed → refresh serving
             db = self.db
+            self.sync_copies()  # Edge Apps' copies of their Sources (catchment/edges.py) follow the declarations
             ponds: dict[str, Pond] = {}
             pond_states: dict[str, PondState] = {}
             ripples: dict[str, Ripple] = {}
@@ -565,14 +590,23 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
             name_by_pnid = {r[0]: r[1] for r in db.execute("SELECT id, name FROM pond_name")}
             rows = db.execute("""
                 SELECT pn.name, p.major, p.id, p.pond_version_id, pv.version, pv.source_path, pn.kind,
-                       p.is_draw, p.is_spout, pv.dbt, pv.app, pv.deployed_at, p.exact_ints, pv.external
+                       p.is_draw, p.is_spout, pv.dbt, pv.app, pv.deployed_at, p.exact_ints, pv.external, p.is_copy,
+                       pv.secrets
                 FROM pond p JOIN pond_name pn ON pn.id = p.pond_name_id
                 JOIN pond_version pv ON pv.id = p.pond_version_id
             """).fetchall()
             deployed = {pond_key(name, major) for name, major, *_ in rows}
             pondid_to_key = {pid: pond_key(nm, mj) for nm, mj, pid, *_ in rows}
+            # An Edge App reads its Sources through its copies: {app pond id: {source key: [copy keys]}}.
+            copies_of: dict[int, dict[str, list[str]]] = {}
+            copy_rows = {r[0]: r[1:] for r in db.execute(
+                "SELECT ec.pond_id, ec.app_id, ec.edge, ec.source_name, ec.source_major FROM edge_copy ec")}
+            # An Edge Share's copies (plans/edge-shares.md): {copy pond id: (share, edge, source, major)}.
+            share_rows = {r[0]: r[1:] for r in db.execute(
+                "SELECT sc.pond_id, sc.share, es.edge, sc.source_name, sc.source_major FROM share_copy sc "
+                "JOIN edge_share es ON es.name = sc.share")}
             for (name, major, pond_id, pv_id, version, source_path, kind, is_draw, is_spout, dbt, app, deployed_at,
-                 exact_ints, external) in rows:
+                 exact_ints, external, is_copy, secrets) in rows:
                 self.meta[pond_key(name, major)] = {
                     "name": name, "major": major, "version_id": pv_id, "version": version,
                     "source_path": source_path, "pond_id": pond_id, "kind": kind,
@@ -584,9 +618,29 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
                     "exact_ints": bool(exact_ints),
                     # Declared external sources, drawn on the canvas ([pond] external; visual only).
                     "external": json.loads(external) if external else [],
+                    "is_copy": bool(is_copy),
+                    # The secrets it reads ([pond] secrets): names, resolved at each Run (pond_secrets).
+                    "secrets": json.loads(secrets) if secrets else [],
                 }
+                if is_copy and pond_id in copy_rows:
+                    app_id, edge, sname, smajor = copy_rows[pond_id]
+                    copies_of.setdefault(app_id, {}).setdefault(pond_key(sname, smajor), []).append(
+                        pond_key(name, major))
+            for meta in self.meta.values():
+                if meta["is_copy"] and meta["pond_id"] in copy_rows:
+                    app_id, edge, sname, smajor = copy_rows[meta["pond_id"]]
+                    app_key = pondid_to_key.get(app_id)
+                    meta["copy"] = {"app_key": app_key, "edge": edge, "source_name": sname,
+                                    "source_key": pond_key(sname, smajor),
+                                    "app_name": self.meta[app_key]["name"] if app_key in self.meta else None,
+                                    "app_major": self.meta[app_key]["major"] if app_key in self.meta else None}
+                elif meta["is_copy"] and meta["pond_id"] in share_rows:
+                    share, edge, sname, smajor = share_rows[meta["pond_id"]]
+                    meta["copy"] = {"share": share, "app_key": None, "edge": edge, "source_name": sname,
+                                    "source_key": pond_key(sname, smajor), "source_major": smajor}
 
-            for name, major, pond_id, pv_id, _version, _source_path, _kind, is_draw, is_spout, _dbt, app, _at, _x, _ext in rows:
+            for (name, major, pond_id, pv_id, _version, _source_path, _kind, is_draw, is_spout, _dbt, app, _at, _x, _ext,
+                 is_copy, _secrets) in rows:
                 is_app = app is not None
                 key = pond_key(name, major)
                 sources, optional, missing = [], set(), []
@@ -605,6 +659,11 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
                         missing.append(skey)
                 has_missing_source = bool(missing)
                 self.meta[key]["missing_sources"] = missing
+                if is_app and pond_id in copies_of:  # an Edge App reads its copies, which read the Sources
+                    self.meta[key]["app_sources"] = list(sources)
+                    via = copies_of[pond_id]
+                    sources = [c for sk in sources for c in via.get(sk, [sk])]
+                    optional = {c for sk in optional for c in via.get(sk, [sk])}
                 windows = [self._row_to_window(r) for r in db.execute(
                     "SELECT start_anchor, duration_seconds, freq_unit, freq_interval, valid_days, until_time "
                     "FROM pond_window WHERE pond_id = ?", (pond_id,)
@@ -614,7 +673,7 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
                 ))
                 # A Spout with no budget set retries a failed delivery on its Pond's next few publishes
                 # (delivery failures are often transient); a Pond defaults to no retries.
-                imm, onc = retry if retry else (0, SPOUT_SOURCE_RETRIES if is_spout else 0)
+                imm, onc = retry if retry else (0, SPOUT_SOURCE_RETRIES if is_spout or is_copy else 0)
                 if is_app:  # an App's failure is its process's, never retried by a Source changing
                     onc = 0
                 duck_row = first_row(db.execute(
@@ -652,6 +711,8 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
                 # decides whose Sinks see end_f (same Pool) vs persisted_f (cross-Pool), and whether its
                 # own publish is async-mirrored. Draws/Spouts run in the Catchment process → Catchment Pool.
                 pool = self._pool_of(key) if not (is_draw or is_spout or is_app) else "catchment"
+                if is_copy:  # delivered by the egress worker: no Duck, so no memory slot; it runs every time it can
+                    pool, always_run = "edge", True
                 ponds[key] = Pond(
                     id=key, name=key, sources=sources, optional_sources=optional, windows=windows,
                     retry_immediately=imm, retry_on_change=onc, is_draw=bool(is_draw),
@@ -660,13 +721,17 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
                     # Local-first publish + async Persist applies on every SHARED filesystem — the
                     # Catchment Pool and named Pools (whose agent passes --persist-root). Only a
                     # per-Pond remote Duck ("duck:*" — preset/dedicated) publishes the plane directly.
-                    async_persist=(self.data_root is not None and not (is_draw or is_spout or is_app)
+                    async_persist=(self.data_root is not None and not (is_draw or is_spout or is_app or is_copy)
                                    and not pool.startswith("duck:")),
                 )
                 pond_states[key] = self._load_pond_state(pond_id)
                 # An App's freshness follows its Sources (the freshness a Pond Run would adopt now): a
                 # standing Wake completes it, in the engine, whenever they advance. It never solicits them.
                 pond_states[key].standing_wake = pond_states[key].standing_wake or is_app
+                # An Edge copy follows its Source as a Spout does (plans/edge-shares.md): a standing Wake delivers
+                # after every Source Run, while the Catchment is awake anyway, so a reader never needs it woken.
+                # Demand reaching a copy (an Edge App's Refreshes and Taps, a Share's requests) still goes upstream.
+                pond_states[key].standing_wake = pond_states[key].standing_wake or bool(is_copy)
                 if is_spout:
                     # The egress config + the standing-Wake armed state (Sleep persists as armed=0).
                     cfg = first_row(db.execute(
@@ -892,7 +957,7 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
 
         cache = self.__dict__.setdefault("_compat", {})
         for key, meta in self.meta.items():
-            if meta.get("is_draw") or meta.get("is_spout") or not meta.get("source_path"):
+            if meta.get("is_draw") or meta.get("is_spout") or meta.get("is_copy") or not meta.get("source_path"):
                 continue
             ident = (meta["source_path"], meta.get("deployed_at"))
             if ident not in cache:
@@ -1079,6 +1144,8 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
         with self.lock:
             self.state = wake_pond(self.state, pond, _now())
             self._process(_now())
+        if self.meta.get(pond, {}).get("is_app"):
+            self.signal_edges()  # an Edge App serving again (plans/edge-apps.md)
 
     def force(self, pond: str) -> None:
         """Force — recompute now at the current freshness, even with no upstream change."""
@@ -1209,9 +1276,11 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
             self.jobs.clear()
             self._pending_transfers.clear()
             self._pending_egress.clear()
+            self._duck_deliveries.clear()
+            self._pending_copies.clear()
             self._idle_since.clear()
             lines = [(m["name"], m["major"]) for m in self.meta.values()
-                     if not m.get("is_draw") and not m.get("is_spout")]
+                     if not m.get("is_draw") and not m.get("is_spout") and not m.get("is_copy")]
             # 2. Scrub each line's runtime: registry.duckdb + pond.db + local data/ (keep the {version}/ artifacts).
             ponds_root = Path(self.root) / "ponds"
             if ponds_root.exists():
@@ -1269,9 +1338,11 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
             self.jobs.clear()
             self._pending_transfers.clear()
             self._pending_egress.clear()
+            self._duck_deliveries.clear()
+            self._pending_copies.clear()
             self._idle_since.clear()
             lines = [(m["name"], m["major"], m["pond_id"]) for m in self.meta.values()
-                     if not m.get("is_draw") and not m.get("is_spout")]
+                     if not m.get("is_draw") and not m.get("is_spout") and not m.get("is_copy")]
             # Local-first publish (plans/persist.md): while a data root is attached, the local layout is a
             # PUBLISH CACHE of that plane (mirrored to it by the Persist) — and reads resolve local-first.
             # On a switch away from a non-local plane, that cache belongs to the OLD plane: left in place it
@@ -1342,9 +1413,11 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
             self.jobs.clear()
             self._pending_transfers.clear()
             self._pending_egress.clear()
+            self._duck_deliveries.clear()
+            self._pending_copies.clear()
             self._idle_since.clear()
             lines = [(m["name"], m["major"], m["pond_id"]) for m in self.meta.values()
-                     if not m.get("is_draw") and not m.get("is_spout")]
+                     if not m.get("is_draw") and not m.get("is_spout") and not m.get("is_copy")]
             total_files = total_bytes = 0
             plan = []
             for name, major, _pid in lines:
@@ -1444,7 +1517,7 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
         key = pond_key(name, major)
         with self.lock:
             meta = self.meta.get(key)
-            if meta is None or meta.get("is_draw") or meta.get("is_spout"):
+            if meta is None or meta.get("is_draw") or meta.get("is_spout") or meta.get("is_copy"):
                 if meta is not None and meta.get("is_puddle"):
                     return self.remove_puddle(key)  # catchment/puddles.py
                 raise ValueError(f"no removable Pond '{key}'")
@@ -1482,6 +1555,8 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
             #    (alert_delivery cascades via the FK).
             for skey in spouts:
                 self._destroy_spout(skey)
+            for (copy_id,) in self.db.execute("SELECT pond_id FROM edge_copy WHERE app_id = ?", (pond_id,)).fetchall():
+                self._destroy_copy(copy_id)  # an Edge App's copies go with it (catchment/edges.py)
             self.db.execute("DELETE FROM alert_channel WHERE scope_name = ? AND scope_major = ?", (name, major))
             # 3. Delete the pond(id)-keyed config + the pond selection row. Keep pond_version / ripple /
             #    ripple_run / pond_run / pond_version_schema / pond_name (the retained record).
@@ -1739,6 +1814,8 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
             if in_flight is not None:
                 self._kill_pond_run(pond, _iso(in_flight), now)
             self._process(now)
+        if self.meta.get(pond, {}).get("is_app"):
+            self.signal_edges()  # an Edge App stops serving (plans/edge-apps.md)
 
     def clear(self, pond: str) -> None:
         """Operator acknowledgement: clear a Pond's failure/block (no run). Downstream Ponds blocked
@@ -1753,6 +1830,8 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
             if in_flight is not None:
                 self._abandon_pond_run(pond, _iso(in_flight), now)
             self._process(now)
+        if self.meta.get(pond, {}).get("is_app"):
+            self.signal_edges()
 
     def _abandon_pond_run(self, pond: str, f: str, now: datetime) -> None:
         """Close a specific still-``running`` row an operator action abandoned. Never creates a row and
@@ -1876,7 +1955,7 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
         change (a duck override, a pool created/removed) — cheaper than a full reload, and demand-safe
         (freshness/demand state untouched; only the visibility/persist model updates)."""
         for key, pond in self.state.ponds.items():
-            if pond.is_draw or pond.is_spout or pond.is_app:
+            if pond.is_draw or pond.is_spout or pond.is_app or self.meta.get(key, {}).get("is_copy"):
                 continue
             pond.pool = self._pool_of(key)
             pond.async_persist = (self.data_root is not None
@@ -2456,8 +2535,94 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
                     "resync": skey in self._resync_spouts,
                 })
                 self._resync_spouts.discard(skey)
+                if self._delivers_on_duck(skey, src_key, cfg):
+                    self._send_delivery(jobs.pop(), src_key)
             self._pending_egress = waiting
             return jobs
+
+    def _delivers_on_duck(self, skey: str, src_key: str, cfg: dict) -> bool:
+        """Whether the Source's Duck delivers this Spout (lean-catchment part 2): it is alive and staying, from
+        its local publish and on its own machine, so a large delivery neither runs on the Catchment nor reads the
+        data root. Not: ``DUCKSTRING_SPOUTS_ON_DUCKS=never``; a ``records:`` destination (the Catchment's own
+        PostgreSQL); a ``file://`` one unless the Duck shares this machine's disk; a Spout a Duck failed to
+        deliver within the last hour."""
+        if (os.environ.get("DUCKSTRING_SPOUTS_ON_DUCKS") or "auto").strip().lower() == "never":
+            return False
+        dest = str(cfg.get("destination") or "")
+        if dest.startswith("records:"):
+            return False
+        here = self._spouts_here.get(skey)
+        if here is not None and _now() - here < _SPOUT_HERE_FOR:
+            return False
+        if (not self.launcher.manages_processes or src_key in self._outdated_ducks
+                or src_key in self._departing_ducks or not self.launcher.is_running(src_key)):
+            return False
+        seen = self.last_seen.get(src_key)
+        if seen is None or _now() - seen > _DUCK_DEAD_AFTER:
+            return False
+        if dest.startswith("file:") or dest.startswith("/"):
+            on_this_machine = getattr(self.launcher, "on_this_machine", None)
+            if on_this_machine is not None and not on_this_machine(self.duck_config(src_key)):
+                return False
+        return True
+
+    def _send_delivery(self, job: dict, src_key: str) -> None:
+        """Queue ``job`` for the Source's Duck, with the values of the references its destination names resolved
+        here (``credentials.resolve_for``): a Duck has no secret store, and ``${env:}`` means this Catchment's
+        environment. A queued shutdown is cancelled: the Duck stays for the delivery."""
+        from ..egress.credentials import resolve_for
+
+        self.jobs[src_key] = [j for j in self.jobs.get(src_key, []) if j.get("kind") != "shutdown"]
+        self._idle_since.pop(src_key, None)
+        self._duck_deliveries[(job["spout_key"], job["f"])] = {"source": src_key, "sent": _now(), "job": job}
+        self._enqueue_job(src_key, {"kind": "deliver", "job": job,
+                                    "credentials": resolve_for(str(job.get("destination") or ""))})
+
+    def _duck_delivered(self, src_key: str, payload: dict, now: datetime) -> None:
+        """A Source's Duck reports a Spout delivery. Success completes the Spout's Run; a failure hands the delivery
+        to the egress worker (the Duck's network may not reach the destination) and keeps the Spout here for
+        ``_SPOUT_HERE_FOR``, so a destination that is down fails the Run with the Catchment's own error."""
+        key = (payload.get("spout"), payload.get("f"))
+        rec = self._duck_deliveries.pop(key, None)
+        if rec is None:
+            return  # a replay, or a delivery taken back (the Duck went silent, or the Spout was removed)
+        skey, f = key
+        if skey not in self.meta:
+            return  # removed meanwhile
+        if payload.get("status", "success") == "success":
+            self.complete_spout_run(skey, f)
+            return
+        _log.warning("Spout %s: its Source's Duck couldn't deliver (%s); delivering from the Catchment", skey,
+                    payload.get("error"))
+        self._spouts_here[skey] = now
+        self._take_back_delivery(skey, f, rec)
+
+    def _take_back_delivery(self, skey: str, f: str, rec: dict) -> None:
+        """Deliver ``(skey, f)`` from the Catchment after all (the egress worker)."""
+        if rec["job"].get("resync"):
+            self._resync_spouts.add(skey)
+        if skey in self.meta and (skey, datetime.fromisoformat(f)) not in self._pending_egress:
+            self._pending_egress.append((skey, datetime.fromisoformat(f)))
+        self._signal_egress()
+
+    def _check_duck_deliveries(self, now: datetime) -> None:
+        """Take back a delivery whose Duck went silent (it exited or died: delivering again is replay-safe), and fail
+        one not reported within ``_DUCK_DELIVERY_TIMEOUT`` (the Duck still answers, so delivering again here could
+        run beside it)."""
+        for (skey, f), rec in list(self._duck_deliveries.items()):
+            src = rec["source"]
+            seen = self.last_seen.get(src)
+            if seen is None or now - seen > _DUCK_DEAD_AFTER:
+                del self._duck_deliveries[(skey, f)]
+                self.jobs[src] = [j for j in self.jobs.get(src, [])
+                                  if not (j.get("kind") == "deliver" and j["job"]["spout_key"] == skey
+                                          and j["job"]["f"] == f)]
+                self._take_back_delivery(skey, f, rec)
+            elif now - rec["sent"] > _DUCK_DELIVERY_TIMEOUT:
+                del self._duck_deliveries[(skey, f)]
+                self._spouts_here[skey] = now
+                self.fail_spout_run(skey, f, "its Source's Duck didn't report the delivery within "
+                                             f"{int(_DUCK_DELIVERY_TIMEOUT.total_seconds() // 60)} minutes")
 
     def complete_spout_run(self, spout_key: str, f: str) -> None:
         """The egress worker delivered freshness ``f``: complete the Spout's run (advances its freshness;
@@ -2692,8 +2857,11 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
                 "version_id": m["version_id"], "deployed_at": m["deployed_at"], "source_path": m["source_path"],
                 "app": m["app"],
                 "scaling": app_scaling.effective(m["app"], self._live_scale_override(key)),
-                "sources": {self.meta[sp]["name"]: self.meta[sp]["major"] for sp in pond.sources if sp in self.meta},
+                "sources": {self.meta[sp]["name"]: self.meta[sp]["major"]
+                            for sp in m.get("app_sources", pond.sources) if sp in self.meta},
                 "immediate_retries": pond.retry_immediately,
+                # The Edge that runs it instead (plans/edge-apps.md), or None when this Catchment does.
+                "edge": self.app_compute_edge(key),
                 "is_failed": ps.is_failed, "is_killed": ps.is_killed,
             }
 
@@ -2735,6 +2903,7 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
                     (m["pond_id"], *(row[c] for c in _APP_SCALE_COLUMNS)))
                 self.app_scale_overrides[key] = row
             self.db.commit()
+            self.signal_edges()  # an Edge App's settings travel in its Edge's state (plans/edge-apps.md)
             return app_scaling.effective(m["app"], self._live_scale_override(key))
 
     def set_app_hold(self, key: str, count: int | None, until: str | None = None) -> None:
@@ -2963,8 +3132,8 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
                 # Its Records and Media (plans/records-and-media.md): declared, and the line's state once it has run.
                 "records": bool(cfg.get("records")), "media": bool(cfg.get("media")),
                 "data_state": data[2] if data else None,
-                # What each Edge it selects holds (plans/edge-storage.md).
-                "edges": self.app_edges_status(key)}
+                # What each Edge holds of it (plans/edge-storage.md).
+                "edges": self.app_edges_status(key), "edge": self.edge_status(key)}
 
     def _app_error(self, key: str) -> str | None:
         """Why an App failed, from its last instance (survives a restart with no extra state)."""
@@ -2982,7 +3151,7 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
         against."""
         blocked = sorted(
             self.meta[k]["name"] for k, ps in self.state.pond_states.items()
-            if ps.is_blocked and k in self.meta and not self.meta[k].get("is_spout")
+            if ps.is_blocked and k in self.meta and not self.meta[k].get("is_spout") and not self.meta[k].get("is_copy")
         )
         detail = {"blocked_downstream": blocked} if blocked else {}
         self._emit_alert(kind, scope_pond=scope_pond, scope_major=scope_major, severity="error",
@@ -3024,7 +3193,7 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
             bound = timedelta(milliseconds=stale_ms)
             for key, ps in self.state.pond_states.items():
                 m = self.meta.get(key)
-                if m is None or m.get("is_spout") or m.get("is_draw"):
+                if m is None or m.get("is_spout") or m.get("is_draw") or m.get("is_copy"):
                     continue
                 name, major = m["name"], m["major"]
                 if scope_name is not None and (scope_name != name or ch_major != major):
@@ -3158,6 +3327,8 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
                 self._process(now)
                 self._advance_repair(pond, now)  # if this Pond was a repair step, release its children
                 self._signal_egress()  # the Pond published → wake the egress worker for its Spouts
+            elif kind == "spout":  # it delivered one of its Spouts (take_spout_jobs)
+                self._duck_delivered(pond, payload, now)
             elif kind == "persist":
                 # The Duck mirrored its local publish to the durable layer (plans/persist.md). A separate
                 # log item from the Pond Run (which closed at local publish); success advances the
@@ -3397,6 +3568,14 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
             self._pending_transfers = []
             return out
 
+    def requeue_transfer(self, pond: str, f: str) -> None:
+        """Put back a transfer the poller took but leaves to another of its steps (an Edge Duct's pass hands a
+        Catchment Duct's transfers back)."""
+        with self.lock:
+            item = (pond, datetime.fromisoformat(f))
+            if item not in self._pending_transfers:
+                self._pending_transfers.append(item)
+
     def complete_draw_transfer(self, pond: str, f: str) -> None:
         """The poller finished landing a Draw's parquet at freshness ``f``: complete its transfer
         ripple (advancing the Draw's freshness, which cascades to downstream Sinks)."""
@@ -3469,20 +3648,45 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
     # ─── Ducts (consumer side) ───────────────────────────────────────────────────
 
     def create_duct(
-        self, origin: str, remote_url: str, auth_headers: dict | None, upstream_id: str | None = None
+        self, origin: str, remote_url: str, auth_headers: dict | None, upstream_id: str | None = None, *,
+        kind: str = "catchment", request_url: str | None = None, request_key: str | None = None,
     ) -> None:
         """Register (or update) a conduit from an upstream Catchment. ``auth_headers`` are the request
         headers to attach when dialling it — a secret at rest (duck.db is 0600). ``upstream_id`` is the
-        upstream's stable identity (for cross-mesh edge resolution + cycle cutting)."""
+        upstream's stable identity (for cross-mesh edge resolution + cycle cutting).
+
+        An Edge Duct (``kind="edge"``, plans/edge-shares.md) draws from an Edge Share instead: ``remote_url`` is
+        the Share's storage URI, and requests for fresher data go to ``request_url`` with ``request_key`` (a
+        ``${secret:}``/``${env:}`` reference), when given."""
+        from ..egress import credentials
+        from ..storage import is_object_uri
+
+        if kind not in ("catchment", "edge"):
+            raise ValueError(f"a Duct's kind is catchment or edge, not {kind!r}")
+        if kind == "edge":
+            if not (is_object_uri(remote_url) or remote_url.startswith("file://") or remote_url.startswith("/")):
+                raise ValueError("an Edge Duct reads an Edge Share's storage: an object-store URI or a directory")
+            request_url = (request_url or "").strip().rstrip("/") or None
+            request_key = (request_key or "").strip() or None
+            if request_key is not None and not credentials.whole_reference(request_key):
+                raise ValueError("an Edge Duct's key is a ${secret:NAME} or ${env:NAME} reference, never the value")
+            if request_key is not None and request_url is None:
+                raise ValueError("an Edge Duct's key goes with --request, the address its requests go to")
+        else:
+            request_url = request_key = None
         with self.lock:
             self.db.execute(
-                "INSERT INTO duct (origin_catchment, remote_url, auth_json, upstream_id) "
-                "VALUES (?, ?, ?, ?) ON CONFLICT(origin_catchment) DO UPDATE SET "
+                "INSERT INTO duct (origin_catchment, remote_url, auth_json, upstream_id, kind, request_url, "
+                "request_key) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(origin_catchment) DO UPDATE SET "
                 "remote_url = excluded.remote_url, auth_json = excluded.auth_json, "
-                "upstream_id = excluded.upstream_id",
-                (origin, remote_url, json.dumps(auth_headers) if auth_headers else None, upstream_id),
+                "upstream_id = excluded.upstream_id, kind = excluded.kind, request_url = excluded.request_url, "
+                "request_key = excluded.request_key",
+                (origin, remote_url, json.dumps(auth_headers) if auth_headers else None, upstream_id, kind,
+                 request_url, request_key),
             )
             self.db.commit()
+        if kind == "edge":
+            self.check_duct(origin)
 
     def destroy_duct(self, origin: str) -> bool:
         with self.lock:
@@ -3534,10 +3738,12 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
 
     def list_ducts(self) -> list[dict]:
         """Ducts + their drawn Ponds, for the CLI/API (auth redacted)."""
+        from .edges import redact_storage
+
         with self.lock:
             out = []
-            for did, origin, url in self.db.execute(
-                "SELECT id, origin_catchment, remote_url FROM duct ORDER BY origin_catchment"
+            for did, origin, url, kind, request_url in self.db.execute(
+                "SELECT id, origin_catchment, remote_url, kind, request_url FROM duct ORDER BY origin_catchment"
             ).fetchall():
                 members = [
                     {"pond": n, "major": mj, "incremental": bool(inc)}
@@ -3546,15 +3752,18 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
                         "WHERE duct_id = ? ORDER BY source_pond_name, major", (did,)
                     )
                 ]
-                out.append({"origin": origin, "remote_url": url, "ponds": members})
+                out.append({"origin": origin, "kind": kind,
+                            "remote_url": redact_storage(url) if kind == "edge" else url,
+                            "request_url": request_url, "ponds": members})
             return out
 
     def duct_targets(self) -> list[dict]:
         """Ducts with auth resolved — for the poller only (never serialised to a client)."""
         with self.lock:
             out = []
-            for did, origin, url, auth_json, upstream_id in self.db.execute(
-                "SELECT id, origin_catchment, remote_url, auth_json, upstream_id FROM duct"
+            for did, origin, url, auth_json, upstream_id, kind, request_url, request_key in self.db.execute(
+                "SELECT id, origin_catchment, remote_url, auth_json, upstream_id, kind, request_url, request_key "
+                "FROM duct"
             ).fetchall():
                 members = []
                 for n, mj in self.db.execute(
@@ -3570,9 +3779,31 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
                 out.append({
                     "origin": origin, "remote_url": url, "upstream_id": upstream_id,
                     "auth": json.loads(auth_json) if auth_json else {},
-                    "members": members,
+                    "members": members, "kind": kind, "request_url": request_url, "request_key": request_key,
                 })
             return out
+
+    def check_duct(self, origin: str | None = None) -> bool:
+        """Ask the poller to read an Edge Duct's Share now (``None``: every Edge Duct), rather than at its next
+        idle check: what a Share delivery's notification calls (plans/edge-shares.md). Returns whether the Duct
+        exists."""
+        with self.lock:
+            if origin is not None and first_row(self.db.execute(
+                    "SELECT 1 FROM duct WHERE origin_catchment = ?", (origin,))) is None:
+                return False
+            checks = getattr(self, "_duct_checks", None)
+            if checks is None:
+                checks = self._duct_checks = set()
+            checks.add(origin)
+        if self._notify_cb is not None:
+            self._notify_cb()
+        return True
+
+    def take_duct_checks(self) -> set:
+        """The Edge Ducts asked to be read now (``None`` in the set: all of them), drained."""
+        with self.lock:
+            checks, self._duct_checks = getattr(self, "_duct_checks", set()), set()
+            return checks
 
     def _create_draw(self, name: str, major: int, version: str | None = None) -> None:
         """Materialise a Pond Draw's identity rows (caller holds the lock and reloads). Real but
@@ -3717,11 +3948,17 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
             self._replace_outdated_ducks(now)  # before liveness, so a handed-off Pond isn't judged Duck-less
             self._replace_departed_ducks(now)  # likewise for a Run that arrived as its Duck was shutting down
             self._check_liveness(now)
+            if self._duck_deliveries:
+                self._check_duck_deliveries(now)
+            self._tick_share_requests(now)
             self._tick_process(now)
             self._check_freshness(now)
             self._check_renotify(now)
             self._check_disk_pressure(now)
             self._flush_tap_counters()
+        stop_idle = getattr(self.launcher, "stop_idle_pools", None)
+        if stop_idle is not None:  # outside the lock: stopping a remote machine is a provider call
+            stop_idle()
 
     # Registry eviction under disk pressure (plans/persist.md phase 6). Registries (and, once mirrored,
     # local publishes) are reconstructible caches — under pressure the Catchment Pool sheds idle Ponds'
@@ -3774,7 +4011,7 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
         root = _Path(self.root)
         candidates = []
         for key, pond in self.state.ponds.items():
-            if pond.is_draw or pond.is_spout or pond.is_app:
+            if pond.is_draw or pond.is_spout or pond.is_app or self.meta.get(key, {}).get("is_copy"):
                 continue
             ps = self.state.pond_states[key]
             if ps.start_f > ps.end_f or ps.demand or key in self.jobs and self.jobs[key]:
@@ -3873,6 +4110,38 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
                 self.last_seen[pond] = now
                 self._awaiting_first_contact.add(pond)
 
+    def _rerun_preempted(self, pond: str, now: datetime) -> bool:
+        """The Duck's machine was preempted (lean-catchment part 6: a Spot or preemptible VM the provider took
+        back, as its launcher's ``preempted`` says): not a failure. Every Run it held goes again at its recorded read
+        positions, as after a Catchment restart, spending no retry budget. After ``_PREEMPTION_LIMIT`` in a row for
+        one Run it fails as a lost Duck would, so a provider that keeps taking the machine can't stall the Pond for
+        good. False when the launcher says nothing of preemption."""
+        preempted = getattr(self.launcher, "preempted", None)
+        try:
+            if preempted is None or not preempted(pond):
+                return False
+        except Exception:
+            _log.warning("asking whether %s's machine was preempted", pond, exc_info=True)
+            return False
+        meta = self.meta[pond]
+        rows = self.db.execute(
+            "SELECT pr.f FROM pond_run pr JOIN pond_version pv ON pv.id = pr.pond_version_id "
+            "JOIN pond p ON p.pond_name_id = pv.pond_name_id AND p.major = pv.major "
+            "WHERE p.id = ? AND pr.status = 'running' ORDER BY pr.f", (meta["pond_id"],)).fetchall()
+        runs = [f for (f,) in rows]
+        if not runs:
+            return False
+        count = self._preemptions.get((pond, runs[-1]), 0) + 1
+        if count > _PREEMPTION_LIMIT:
+            return False
+        self._preemptions[(pond, runs[-1])] = count
+        _log.warning("%s: its Duck's machine was preempted; running %d Run(s) again (preemption %d of this Run)",
+                     pond, len(runs), count)
+        self.launcher.terminate(pond)  # forget the machine, so the dispatch starts another
+        for f in runs:
+            self._dispatch_begin_run(pond, datetime.fromisoformat(f), now)
+        return True
+
     def _check_liveness(self, now: datetime) -> None:
         """Fail any Pond whose Duck has died (process gone) or fallen silent (no contact) while a Run
         is in flight, attributing it to that Run (``start_f``). Only for launchers that own real Duck
@@ -3881,7 +4150,7 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
             return
         for pond in list(self.state.ponds):
             p = self.state.ponds[pond]
-            if p.is_draw or p.is_spout or p.is_app:  # no Duck: the poller/egress worker/AppSupervisor
+            if p.is_draw or p.is_spout or p.is_app or self.meta.get(pond, {}).get("is_copy"):  # no Duck
                 continue
             ps = self.state.pond_states[pond]
             if ps.is_blocked or ps.is_killed:  # killed Ponds are intentionally down — don't re-fail
@@ -3893,6 +4162,8 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
             last = self.last_seen.get(pond)
             dead = not self.launcher.is_running(pond)
             silent = last is not None and (now - last) > self._silence_window(pond)
+            if (dead or silent) and self._rerun_preempted(pond, now):
+                continue
             if dead:
                 # Prefer the launcher's specific spawn-failure reason (e.g. a remote pool missing its
                 # image/AMI/IAM) over the generic crash message, so the operator sees the real cause.
@@ -3983,6 +4254,17 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
                 self._pending_egress.append((pond, f))
             self._signal_egress()
             return
+        if meta.get("is_copy"):  # an Edge copy of a Source: the egress worker delivers it, as a Spout
+            self.db.execute(
+                "INSERT OR IGNORE INTO pond_run (pond_version_id, f, started_at, status, read_positions) "
+                "VALUES (?, ?, ?, 'running', ?)",
+                (meta["version_id"], _iso(f), _iso(now), json.dumps(self._source_published_f(pond))),
+            )
+            self.db.commit()
+            if (pond, f) not in self._pending_copies:
+                self._pending_copies.append((pond, f))
+            self._signal_egress()
+            return
         duck_cfg = self.duck_config(pond)
         placed_elsewhere = getattr(self.launcher, "placed_elsewhere", None)
         if placed_elsewhere is not None and placed_elsewhere(pond, duck_cfg):
@@ -4028,6 +4310,9 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
             # The Pond's Flock settings and its engine's credentials, for this run (flock.job_settings).
             # On the job rather than the Duck's environment, so every launcher's Ducks get them.
             "flock": flock_job_settings(duck_cfg, secret=secret_value),
+            # The secrets the Pond declares ([pond] secrets), set in the Duck's environment for its Ripples.
+            # Resolved per Run, so a rotated secret reaches the next one. Never logged or persisted.
+            "secrets": self.pond_secrets(pond),
             # How long the Duck waits, idle, without hearing from this Catchment before it exits. Sent
             # here because a cloud Duck doesn't inherit the Catchment's environment.
             "orphan_minutes": os.environ.get("DUCKSTRING_DUCK_ORPHAN_MINUTES"),
@@ -4055,11 +4340,10 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
         self.db.commit()
 
     def _reap_idle(self) -> None:
-        # Keep all Ducks warm while any recurring Refresh is active (it will run them again shortly) —
-        # reaping mid-cycle would thrash on respawns. Only reap once fully quiescent.
-        if any(self.state.refreshes.values()):
-            self._idle_since.clear()
-            return
+        # A Duck stops once its Pond has been idle for the grace, recurring Refreshes or not (lean-catchment part
+        # 1, 2026-12-09): before, any recurring Refresh anywhere kept every Duck, and the machines under remote
+        # ones, running all day. A Pond refreshed more often than the grace keeps its Duck, since the clock starts
+        # again with each Run; a Pool keeps its machine warm for its idle timeout.
         now = _now()
         for name in self.state.ponds:
             ps = self.state.pond_states[name]
@@ -4069,7 +4353,8 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
                 if self.state.ripples[rid].pond_id == name
             )
             idle = (not busy and not ps.demand and not self.jobs.get(name)
-                    and self.launcher.is_running(name))
+                    and self.launcher.is_running(name)
+                    and not any(d["source"] == name for d in self._duck_deliveries.values()))
             if not idle:
                 self._idle_since.pop(name, None)
                 continue
@@ -4208,6 +4493,26 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
 
     # ─── Version contract (schema) ───────────────────────────────────────────────
 
+    def pond_secrets(self, pond: str) -> dict[str, str]:
+        """The values of the secrets ``pond`` declares (``[pond] secrets``): each from the secret store, else this
+        Catchment's environment; a name set in neither is left out (``secrets_missing``). **Never log or persist
+        the result.**"""
+        meta = self.meta.get(pond) or {}
+        out: dict[str, str] = {}
+        for name in meta.get("secrets") or ():
+            value = secret_value(name)
+            if value is None:
+                value = os.environ.get(name)
+            if value is not None:
+                out[name] = value
+        return out
+
+    def secrets_missing(self, pond: str) -> list[str]:
+        """The secrets ``pond`` declares that are set neither in the secret store nor in this Catchment's
+        environment."""
+        meta = self.meta.get(pond) or {}
+        return [n for n in meta.get("secrets") or () if secret_value(n) is None and n not in os.environ]
+
     def _contract_for(self, pond: str) -> dict | None:
         """The major line's additive contract this Pond's next Run must remain a superset of, or
         ``None`` when there is nothing to enforce: the first run on the major (no schema captured yet),
@@ -4259,7 +4564,8 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
         Returns ``{"ponds": [{"id", "name", "major", "version", "ripples": [{"ripple", "f", "reads":
         [{"source", "table"}], "writes": [table]}]}]}`` — reads with ``source: null`` are own tables."""
         with self.lock:
-            keys = [k for k in self.meta if not self.meta[k].get("is_spout") and not self.meta[k].get("is_draw")]
+            keys = [k for k in self.meta if not self.meta[k].get("is_spout") and not self.meta[k].get("is_draw")
+                    and not self.meta[k].get("is_copy")]
             if pond is not None:
                 keys = [k for k in keys if self.meta[k]["name"] == pond
                         and (major is None or self.meta[k]["major"] == major)]
@@ -4804,6 +5110,8 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
                     "kind": self.meta[key]["kind"],
                     "is_draw": self.meta[key].get("is_draw", False),
                     "is_spout": self.meta[key].get("is_spout", False),
+                    # An Edge App's copy of a Source (plans/edge-apps.md): delivered by the Catchment, no Duck.
+                    "is_copy": self.meta[key].get("is_copy", False),
                     # A Puddle (drawn like a Draw): whose definitions it was deployed from, what it reads and its
                     # position (catchment/puddles.py).
                     "is_puddle": self.meta[key].get("is_puddle", False),
@@ -4815,6 +5123,8 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
                     "is_app": self.meta[key].get("is_app", False),
                     "app": self._app_status(key) if self.meta[key].get("is_app") else None,
                     "external": self.meta[key].get("external", []),
+                    # Declared secrets ([pond] secrets) set nowhere: a Ripple reading one fails until it is set.
+                    "secrets_missing": self.secrets_missing(key) if self.meta[key].get("secrets") else [],
                     # A Spout's egress config + armed state, for the node's control panel.
                     "spout": (
                         {**self.meta[key]["spout"], "armed": ps.standing_wake}
@@ -4860,7 +5170,8 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
                     # The effective compute config (target/size + Flock posture) + its declared/override
                     # provenance. Draws/Spouts are not run by a Duck, so they carry none.
                     "duck": (None if self.meta[key].get("is_draw") or self.meta[key].get("is_spout")
-                             or self.meta[key].get("is_app") else self.duck_config(key)),
+                             or self.meta[key].get("is_app") or self.meta[key].get("is_copy")
+                             else self.duck_config(key)),
                     # The most recent Flock dispatch failure (None while dispatching cleanly / no Flock).
                     # A failed dispatch still completes the run locally, so without this a broken Flock is
                     # indistinguishable from a working one. Sanitised engine message, never a traceback.
@@ -4944,6 +5255,9 @@ class Driver(EdgesMixin, TapsMixin, PuddlesMixin):
                 "WHERE ai.stop_reason IS NOT NULL GROUP BY pn.name, pv.major, ai.stop_reason").fetchall()
             return {"nodes": nodes, "failures": failures, "alert_deliveries": deliveries,
                     "runtimes": runtimes, "taps": self.tap_metrics(),
+                    "edges": [{"edge": e, "name": k.rpartition("@")[0], "major": int(k.rpartition("@")[2]),
+                               "requests": a["requests"], "bytes_out": a["bytes_out"]}
+                              for (e, k), a in sorted(self.edge_activity.items())],
                     "apps": self.app_metrics() if self.app_metrics else [],
                     "app_starts": app_starts, "app_stops": app_stops}
 

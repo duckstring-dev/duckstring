@@ -152,6 +152,7 @@ class Lifecycle:
         python = ensure_env(self.root, self.root / view["source_path"], check_lock=False)
         env = {k: v for k, v in os.environ.items() if k not in _WITHHELD_ENV}
         env["PATH"] = str(Path(python).parent) + os.pathsep + env.get("PATH", "")
+        env.update(self.driver.pond_secrets(view["key"]))  # [pond] secrets, as its instances get them
         env["DUCKSTRING_PREVIOUS_MAJOR"] = str(source_major)
         previous_state = app_state_dir(self.root, name, source_major)
         if previous_state.is_dir():  # a previous major's private directory (moving its SQLite into Records)

@@ -1363,3 +1363,39 @@ def test_a_windowed_sources_rows_reach_a_sink_with_another_source(runtime, tmp_p
     control.write_text(json.dumps({"prices": {"a": 10, "b": 20}, "sales": [[1, "a"], [2, "b"], [3, "a"]]}))
     refresh_and_settle()
     assert priced() == [(1, "a", 10), (2, "b", 20), (3, "a", 10)]  # the prices' rows read once
+
+
+def test_a_pond_reads_the_secrets_it_declares(runtime, tmp_path):
+    """``[pond] secrets``: each Run's Duck gets the declared secrets in its environment from the Catchment's store,
+    so a rotated secret reaches the next Run and nothing is written to the machine."""
+    url, root = runtime
+    d = tmp_path / "shop"
+    (d / "src").mkdir(parents=True)
+    (d / "pond.toml").write_text('[pond]\nname = "shop"\nversion = "1.0.0"\ntype = "inlet"\n'
+                                 'secrets = ["SHOP_TOKEN"]\n')
+    (d / "src" / "pond.py").write_text(
+        "import os\n\nfrom duckstring import ripple\n\n\n@ripple\ndef load(pond):\n"
+        "    token = os.environ.get('SHOP_TOKEN', 'unset')\n"
+        "    pond.write_table('seen', pond.con.sql(f\"SELECT '{token}' AS token\"))\n")
+    r = httpx.post(f"{url}/api/deploy", files={"pond": ("pond.zip", _zip_dir(d), "application/zip")},
+                   data={"name": "shop", "version": "1.0.0", "type": "inlet"}, timeout=15.0)
+    assert r.status_code == 200, r.text
+    assert r.json()["secrets_missing"] == ["SHOP_TOKEN"]
+    assert _pond_status(url, "shop")["secrets_missing"] == ["SHOP_TOKEN"]
+
+    def seen():
+        got = httpx.post(f"{url}/api/query", json={"pond": "shop", "sql": "SELECT token FROM seen"}, timeout=10.0)
+        return got.json()[0]["token"] if got.status_code == 200 and got.json() else None
+
+    def run_and_read(expected):
+        before = _pond_status(url, "shop")["end_f"]
+        assert httpx.post(f"{url}/api/ponds/shop/refresh", timeout=5.0).status_code == 200
+        assert _wait(lambda: _pond_status(url, "shop")["end_f"] != before and seen() == expected), seen()
+
+    assert httpx.post(f"{url}/api/secrets", json={"name": "SHOP_TOKEN", "value": "first"}).status_code == 200
+    assert _pond_status(url, "shop")["secrets_missing"] == []
+    run_and_read("first")
+    assert httpx.post(f"{url}/api/secrets", json={"name": "SHOP_TOKEN", "value": "second"}).status_code == 200
+    run_and_read("second")  # the same Duck, warm: the next Run's job carries the new value
+    assert httpx.delete(f"{url}/api/secrets/SHOP_TOKEN").status_code == 200
+    run_and_read("unset")  # and a removed secret leaves the environment

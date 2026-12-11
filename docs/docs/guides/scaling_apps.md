@@ -74,9 +74,11 @@ Where each instance starts depends on `min_instances`:
 
 With `0`, a quiet App lives on the Catchment, and a machine starts only under load, taking about a minute to boot and install the App. Requests go to instances on other compute first, so the Catchment's instance empties and stops when it can. With `1` or more, the App never runs on the Catchment's machine.
 
+A Catchment kept on a small machine can refuse Apps altogether: set `DUCKSTRING_APPS_ON_CATCHMENT=never` in its environment. A first request then starts the instance on the App's compute and waits for it, whatever `min_instances` says, and an App without a `duck` setting answers `503` until it has one.
+
 An instance elsewhere reads what it needs directly: its Sources' published data from the data root, Records from PostgreSQL, and Media from object storage. Only requests, its output and control messages pass through the Catchment, over a connection the instance opens, so worker machines need no inbound rules. It needs:
 
-- `state = "none"`.
+- A data root, when the App keeps `state = "local"`, and compute that runs an instance for as long as it's wanted: a pool or a dedicated VM, not Cloud Run or Container Apps (see [State](building_apps.md#state)).
 - Records it can reach: an external PostgreSQL, or the Catchment's own listening on an address the compute reaches (see [Reaching it from other machines](records_and_media.md#reaching-it-from-other-machines)), to which it connects over TLS and checks the certificate.
 - Media in object storage (see [Where they live](records_and_media.md#where-they-live)).
 

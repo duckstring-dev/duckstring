@@ -46,6 +46,7 @@ class Event:
     lineage: dict | None = None  # the Ripple's observed reads/writes ({"reads": [[source|None, table]…],
                                  # "writes": [name…]}) — persisted per attempt at the Catchment
                                  # (plans/lineage.md Phase 1).
+    spout: str | None = None  # spout event: the Spout this Duck delivered (its key), at ``f`` (lean-catchment part 2)
     flock: dict | None = None  # Flock dispatches during THIS Ripple Run ({dispatched, failed, last_error}
                                # — a delta, see flock.take_stats), accumulated Catchment-side so a
                                # degrading Flock is visible (/metrics + /api/status): a failed dispatch
@@ -67,6 +68,8 @@ class Event:
             d["finished_at"] = self.finished_at.isoformat()
         if self.schema is not None:
             d["schema"] = self.schema
+        if self.spout is not None:
+            d["spout"] = self.spout
         if self.source is not None:
             d["source"] = self.source
         if self.table is not None:

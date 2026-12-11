@@ -25,6 +25,16 @@ def vm_name(stem: str) -> str:
     return f"duck-{stem}-{secrets.token_hex(3)}"
 
 
+def spot_requested(dc: dict | None, default) -> bool:
+    """Whether a spawn asked for Spot capacity (lean-catchment part 6): the deploy config's ``spot`` over the
+    launcher's env default. Spot machines cost a fraction of on-demand ones and the provider may take one back;
+    the Catchment then runs the Duck's Runs again elsewhere, without spending a retry."""
+    value = (dc or {}).get("spot")
+    if value in (None, ""):
+        value = default
+    return str(value or "").strip().lower() in ("true", "1", "yes", "on", "enabled")
+
+
 def default_pip_spec(extra: str) -> str:
     from .. import __version__
 

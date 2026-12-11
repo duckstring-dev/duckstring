@@ -125,6 +125,9 @@ class FargateLauncher:
         container = {
             "name": _CONTAINER, "image": image,
             "entryPoint": ["python", "-m"],
+            # An init as PID 1 (Docker's --init), so the Duck isn't PID 1: it gets SIGTERM's default handling and
+            # its children are reaped, whatever image it runs.
+            "linuxParameters": {"initProcessEnabled": True},
             "logConfiguration": {"logDriver": "awslogs", "options": {
                 "awslogs-group": "/duckstring/duck", "awslogs-region": region or "",
                 "awslogs-stream-prefix": "duck", "awslogs-create-group": "true",

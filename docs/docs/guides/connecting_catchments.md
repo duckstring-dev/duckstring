@@ -1,6 +1,6 @@
 ---
 title: Connecting Catchments
-description: Consume Ponds from another Catchment over a duct.
+description: Consume Ponds from another Catchment over a duct, or through an Edge Share.
 ---
 
 # Connecting Catchments
@@ -94,3 +94,32 @@ duckstring catchment duct destroy ingest -c analytics            # remove the du
 ```
 
 Local Ponds that depend on a removed Draw can't run until it's drawn again.
+
+## Sharing through an Edge
+
+A duct keeps the two Catchments in touch: the consuming one waits on the upstream for changes and sends it requests, so both stay running for as long as the duct exists, and the consumer holds a key to the upstream. That suits Catchments run by one team. When the upstream's owners want to offer data to Catchments they don't run, without being called or kept awake by them, they can publish it to an **Edge Share** instead, and each consumer draws it with an **Edge Duct**.
+
+An Edge Share lives in an [Edge](../reference/cli/edge.md)'s storage. After every Run of each Pond it holds, `ingest` copies the files that changed into the Share. An Edge Duct on `analytics` reads the Share straight from that storage, so `ingest` is never called to serve it.
+
+```bash
+# On ingest: keep transactions and products in the Edge's storage
+duckstring edge share add open transactions@1 products@1 --edge cdn -c ingest
+
+# On analytics: draw them from the Share
+duckstring catchment duct edge open 's3://bucket/edge/shares/open?key_id=${secret:SHARE_KEY}&secret=${secret:SHARE_SECRET}' \
+    --sync -c analytics
+```
+
+The Draws work as they do over a duct: local Ponds declare them in `[sources]`, Trickles stay incremental, and version pins are checked against the version `ingest` runs. Give `analytics` credentials that can only read the Share's prefix.
+
+A Draw from an Edge Duct is only as fresh as the Share. When `reports` asks for newer data than the Share holds, the request waits until `ingest` runs again for its own reasons. To let consumers ask for fresher data, the Share takes requests with a bound on how fresh they can ask for, and prints a key to give them:
+
+```bash
+duckstring edge share add open transactions@1 products@1 --edge cdn --requests --fresh-within 1h -c ingest
+duckstring catchment duct edge open 's3://bucket/edge/shares/open?...' \
+    --request https://ingest.example.com --key '${secret:OPEN_SHARE_KEY}' --sync -c analytics
+```
+
+A request runs `ingest`'s pipeline as a Refresh would, but never for data fresher than an hour old, however often consumers ask. A request for fresher data than that is kept, and asked for once the hour has passed. If `ingest`'s Inlets have [windows](scheduling.md), a request made during a window is already answered by what the Share holds.
+
+The consuming Catchment reads the Share every 10 seconds while a Draw waits on it, and otherwise every 5 minutes; `duckstring catchment duct check open` reads it at once.

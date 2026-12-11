@@ -1,6 +1,6 @@
 """Start an App instance from Edge storage alone (plans/edge-storage.md)::
 
-    python -m duckstring.edge.boot STORAGE NAME@MAJOR [--build BUILD] [--dir DIR] [--port PORT]
+    python -m duckstring.edge.boot STORAGE NAME@MAJOR [--build BUILD] [--dir DIR] [--port PORT] [--status-port PORT]
 
 ``STORAGE`` is the Edge storage's root: an object-store URI (credentials as its query, as a data root takes them), a
 local directory, or an ``https://`` base URL (a public bucket, or an endpoint the Edge serves its storage from).
@@ -8,6 +8,11 @@ The boot reads the line's manifest (``current.json``, or a named build's), fetch
 environment overlay, points the overlay's scripts at this machine's Python, sets the environment an App gets on the
 Catchment (``PORT``, ``DUCKSTRING_APP_PATH``, ``DUCKSTRING_APP``) and replaces itself with ``[app] command`` in the
 code's directory. It needs no Catchment: it runs on the Edge's image, which carries Duckstring.
+
+While it unpacks, it fetches the line's Source copies into the instance's cache (``edge.cache.prefetch``), so the
+App's port opens with its data on disk. With ``--status-port`` it answers ``GET /`` there until it starts the App,
+with how far it has got: ``{"code": bool, "data": {"done": bytes, "total": bytes} | null}`` (``data`` null until the
+listing is in, or for a line with no Sources); a loading page shows it.
 """
 
 from __future__ import annotations
@@ -19,8 +24,10 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import threading
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -109,6 +116,68 @@ def repoint_scripts(bin_dir: Path, python: str) -> None:
         path.chmod(0o755)
 
 
+class Progress:
+    """How far the boot has got, for its status port."""
+
+    def __init__(self):
+        self.code = False
+        self.data: dict | None = None
+        self._lock = threading.Lock()
+
+    def bytes(self, done: int, total: int) -> None:
+        with self._lock:
+            self.data = {"done": done, "total": total}
+
+    def view(self) -> dict:
+        with self._lock:
+            return {"code": self.code, "data": dict(self.data) if self.data else None}
+
+
+def serve_status(port: int, progress: Progress) -> ThreadingHTTPServer:
+    """Answer ``GET /`` on ``port`` with ``progress`` until the boot starts the App (its socket isn't inherited)."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            body = json.dumps(progress.view()).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def start_prefetch(source: Source, manifest: dict, work: Path, progress: Progress | None = None) -> threading.Thread | None:
+    """Fetch the line's Source copies into the instance's cache in a thread (the module's docstring). A failure is
+    only reported: the App then reads each file when it first needs it."""
+    if not manifest.get("data") or source.http:
+        return None
+    from ..storage import get_storage
+    from .cache import cache_dir, cache_max_bytes, prefetch
+
+    def run():
+        try:
+            store = get_storage(source.location).child(*parts(manifest["data"]))
+            got = prefetch(store, cache_dir(work / "cache"), max_bytes=cache_max_bytes(),
+                           progress=progress.bytes if progress else None)
+            print(f"duckstring.edge.boot: fetched {got['files']} data files ({got['bytes']} bytes)",
+                  file=sys.stderr, flush=True)
+        except Exception as e:  # noqa: BLE001 - never stops the App starting
+            print(f"duckstring.edge.boot: couldn't fetch the data ahead ({type(e).__name__}: {e}); the App reads it "
+                  "as it goes", file=sys.stderr, flush=True)
+
+    thread = threading.Thread(target=run, name="duckstring-prefetch", daemon=True)
+    thread.start()
+    return thread
+
+
 def prepare(source: Source, manifest: dict, work: Path, *, port: int) -> tuple[Path, dict[str, str]]:
     """Unpack the line's build under ``work`` and return the directory to run in and the App's environment."""
     command = (manifest.get("app") or {}).get("command")
@@ -132,6 +201,16 @@ def prepare(source: Source, manifest: dict, work: Path, *, port: int) -> tuple[P
     env["DUCKSTRING_APP_PATH"] = manifest["path"]
     env["DUCKSTRING_EDGE_BUILD"] = manifest["build"]
     runtime.mkdir(parents=True, exist_ok=True)
+    from ..app import RECORDS_ENV
+
+    ca = env.pop("DUCKSTRING_RECORDS_CA", None)
+    if ca and env.get(RECORDS_ENV):
+        # A managed PostgreSQL's self-signed certificate, from the line's environment in the Edge's state: trusted
+        # through a file, as an instance elsewhere trusts it (app_agent.py).
+        path = runtime / "records-ca.pem"
+        path.write_text(ca)
+        sep = "&" if "?" in env[RECORDS_ENV] else "?"
+        env[RECORDS_ENV] += f"{sep}sslrootcert={path}"
     if (manifest.get("app") or {}).get("state") == "local":
         state = work / "state"
         state.mkdir(parents=True, exist_ok=True)
@@ -139,11 +218,17 @@ def prepare(source: Source, manifest: dict, work: Path, *, port: int) -> tuple[P
     from ..app import ENV
 
     sources = manifest.get("sources") or {}
-    env[ENV] = json.dumps({
+    cfg = {
         "name": manifest["name"], "major": manifest["major"], "version": manifest["version"], "root": str(work),
         "data_root": None, "sources": list(sources), "source_majors": sources, "runtime": str(runtime),
         "memory_limit": None, "spill": str(runtime / "spill"),
-    })
+    }
+    if manifest.get("data") and not source.http:
+        # The copy of each Source the Catchment keeps on this Edge (plans/edge-apps.md), read through a disk cache:
+        # DuckDB reads Parquet from an https:// root with range requests it can't list, so only a store serves it.
+        cfg["edge"] = {"storage": source.location, "data": manifest["data"], "freshness": manifest.get("freshness"),
+                       "cache": str(work / "cache")}
+    env[ENV] = json.dumps(cfg)
     return code, env
 
 
@@ -156,20 +241,30 @@ def main(argv: list[str] | None = None) -> None:
                         help="where to unpack the App (default /tmp/duckstring-app)")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT") or 8080),
                         help="the port the App listens on (default $PORT, else 8080)")
+    parser.add_argument("--status-port", type=int, default=None,
+                        help="a port to report how far the boot has got on, until the App starts")
     args = parser.parse_args(argv)
     name, _, major_text = args.app.rpartition("@")
     if not name or not major_text.isdigit():
         parser.error("name the App's major line: NAME@MAJOR")
     major = int(major_text)
     source = Source(args.storage)
+    progress = Progress()
+    status = serve_status(args.status_port, progress) if args.status_port else None
     try:
         manifest = read_manifest(source, name, major, args.build)
         work = Path(args.dir)
         work.mkdir(parents=True, exist_ok=True)
+        fetching = start_prefetch(source, manifest, work, progress)
         cwd, env = prepare(source, manifest, work, port=args.port)
+        progress.code = True
+        if fetching is not None:
+            fetching.join()
     except BootError as e:
         print(f"duckstring.edge.boot: {e}", file=sys.stderr, flush=True)
         raise SystemExit(1) from None
+    # The status port closes with the exec (Python's sockets aren't inherited); the App's port opens after it.
+    del status
     os.chdir(cwd)
     os.execve("/bin/sh", ["/bin/sh", "-c", "exec " + manifest["app"]["command"]], env)
 

@@ -35,6 +35,8 @@ Keys come in three levels, each including the ones before it:
 
 A missing or unrecognised key gets `401`; a key below the route's level gets `403`. Tracebacks in run history are only returned to `full` keys; lower levels get the error message alone.
 
+An [Edge](cli/edge.md#add)'s token is accepted only by that Edge's own routes under `/api/edges/{name}`, which also accept a `full` key. An [Edge Share](cli/edge.md#share)'s key is accepted only by that Share's request route, which also accepts a `demand` or `full` key.
+
 A [Tap](../guides/serving_apps_with_taps.md)'s key is a fourth kind, outside the levels. It is accepted only by `/api/query`, `/api/serve/query`, `/api/serve` and its own Pond's `/freshness`, where it reads the Pond's exposed tables (as a read-level key does) and its queries may send the Pond a Refresh, and gets `403` everywhere else. It works on an open Catchment too.
 
 ## Conventions
@@ -72,12 +74,20 @@ A connection test (`/spouts/test`, `/alerts/{name}/test`) that fails returns `20
 | DELETE | `/api/catchment/duck-pools/{name}` | full | Remove a pool. |
 | GET | `/api/catchment/edges` | read | Defined Edges, with storage credentials hidden. |
 | POST | `/api/catchment/edges` | full | Create or update an Edge. |
-| DELETE | `/api/catchment/edges/{name}` | full | Remove an Edge no App selects. |
+| DELETE | `/api/catchment/edges/{name}` | full | Remove an Edge, taking the Apps off it. |
+| POST | `/api/edges/{name}/report` | the Edge's token, or full | An Edge with compute reports its Apps' activity. See [Edge compute](formats.md#edge-compute). |
+| GET | `/api/edges/{name}/state` | the Edge's token, or full | The state the Catchment wants an Edge with compute to be in. |
+| GET | `/api/shares` | read | Edge Shares, with each line's freshness as copied. Never keys. |
+| POST | `/api/shares` | full | Create or update an Edge Share. Body: `name`, `edge`, `lines` (`POND@MAJOR` or `POND`), optional `fresh_within_s` (takes requests). The response holds a new key, once. |
+| DELETE | `/api/shares/{share}` | full | Remove an Edge Share and delete its files. |
+| POST | `/api/shares/{share}/rotate` | full | A new key for a Share that takes requests, returned once. |
+| POST | `/api/shares/{share}/refresh` | the Share's key, or demand | Ask a Share's line for fresher data. Body: `pond`, `major`, optional `at`. Answers `requested`, the freshness asked of the line (`null` when it is already that fresh), `freshness`, and `deferred`: when a request for fresher data than the Share's bound allows will be asked for (`null` when none is held back). |
 | GET | `/api/catchment/compute-defaults` | read | Catchment-wide compute defaults. |
 | GET | `/api/catchment/instance-types` | full | Machine types available on the Catchment's cloud: EC2 instance types, Azure VM sizes or Compute Engine machine types. |
 | POST | `/api/catchment/cloud/verify` | full | Check the cloud configuration. |
 | POST | `/api/catchment/keys/rotate` | full | Replace API keys. |
 | POST | `/api/catchment/reset` | full | Reset every Pond. |
+| GET | `/api/catchment/sleep` | read | Whether the Catchment could stop now without cutting work short (`can_sleep`), what keeps it running (`busy`, each with a `reason`), and when it next acts on its own, such as for a recurring Refresh (`wake_at`, with every reason in `wakes`). For a host that stops idle Catchments. |
 | GET | `/api/catchment/usage` | full | Size of the state directory. |
 | GET | `/api/catchment/archive` | full | Download the state directory as a tar stream. |
 | GET | `/api/catchment/records` | read | Where Apps' Records live, and the managed PostgreSQL's state. |
@@ -228,11 +238,12 @@ Requests to an App itself go to `/apps/{name}/v{major}/...` on the Catchment's p
 | Method | Path | Level | Description |
 |---|---|---|---|
 | GET | `/api/duct` | full | List ducts. |
-| POST | `/api/duct` | full | Create a duct. |
+| POST | `/api/duct` | full | Create a duct, or an Edge Duct with `kind: edge`. |
 | DELETE | `/api/duct/{origin}` | full | Destroy a duct. |
 | POST | `/api/duct/{origin}/ponds` | full | Draw a Pond. |
 | DELETE | `/api/duct/{origin}/ponds/{pond}` | full | Stop drawing a Pond. |
 | POST | `/api/duct/{origin}/sync` | full | Draw every exposed Pond. |
+| POST | `/api/duct/{origin}/check` | full | Read an Edge Duct's Share now. |
 | POST | `/api/ponds/{name}/open` | full | Open a Pond to demand from other Catchments. |
 | POST | `/api/ponds/{name}/close` | full | Close it. |
 
@@ -266,6 +277,8 @@ The `/api/draw/*` routes that ducts use to transfer data, and the `/api/duck/*` 
 | `duckstring_app_instance_stops_total` | counter | App instances stopped, by `reason`. |
 | `duckstring_tap_queries_total` | counter | Queries through each Tap, labelled `pond`, `major` and `tap`. |
 | `duckstring_tap_refreshes_total` | counter | Refreshes sent by each Tap's queries. |
+| `duckstring_edge_requests_total` | counter | Requests an Edge reported serving for an App line, labelled `edge`, `pond` and `major`, since the Catchment started. |
+| `duckstring_edge_bytes_out_total` | counter | Bytes an Edge reported sending for an App line. |
 
 ## Other interfaces
 
