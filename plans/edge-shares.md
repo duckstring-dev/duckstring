@@ -1,7 +1,7 @@
 # Edge Shares and Edge Ducts
 
-Status: agreed 2026-12-11, building on branch `edge-storage`. Follows `plans/edge-storage.md` and
-`plans/edge-apps.md`. Cloud's half (grants, credentials, the request relay, notifying consumers) is in
+Status: agreed 2026-12-11, building on branch `edge-storage`. Reworked by `plans/shares.md` (proposed 2026-12-11): Shares in a store next to the source, replicas on request.
+Follows `plans/edge-storage.md` and `plans/edge-apps.md`. Cloud's half (grants, credentials, the request relay, notifying consumers) is in
 `private/duckstring-cloud/plans/edge-shares.md`.
 
 ## The problem

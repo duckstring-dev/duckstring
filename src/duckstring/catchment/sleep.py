@@ -22,12 +22,12 @@ def _iso(dt: datetime | None) -> str | None:
 
 
 def _waiting_on_shares(driver, state) -> set[str]:
-    """Ponds whose unmet demand rests on an Edge Duct's Draw that its Share hasn't caught up with: nothing here can
+    """Ponds whose unmet demand rests on a Share Duct's Draw that its Share hasn't caught up with: nothing here can
     progress it, so it never holds the Catchment awake. The Draw itself, and every Pond downstream of one; a Pond
     with other work still to do holds through that work's own Ponds."""
     edge = {f"{n}@{mj}" for n, mj in driver.db.execute(
         "SELECT dp.source_pond_name, dp.major FROM duct_to_pond dp JOIN duct d ON d.id = dp.duct_id "
-        "WHERE d.kind = 'edge'")}
+        "WHERE d.kind = 'share'")}
     stalled = set()
     for key in edge:
         ps = state.pond_states.get(key)
@@ -50,7 +50,8 @@ def _waiting_on_shares(driver, state) -> set[str]:
     return {k for k in state.pond_states if downstream_of_stalled(k)}
 
 
-def readiness(driver, supervisor=None, *, now: datetime | None = None, copy_tasks: int = 0) -> dict:
+def readiness(driver, supervisor=None, *, now: datetime | None = None, copy_tasks: int = 0,
+              share_landings: int = 0) -> dict:
     now = now or datetime.now(timezone.utc)
     busy: list[dict] = []
     wakes: list[dict] = []
@@ -89,7 +90,9 @@ def readiness(driver, supervisor=None, *, now: datetime | None = None, copy_task
         pending_alerts = driver.db.execute("SELECT COUNT(*) FROM alert_delivery WHERE status = 'pending'").fetchone()[0]
         if pending_alerts:
             hold("alerts", f"{pending_alerts} alert deliveries are waiting to be sent")
-        # An Edge Duct holds nothing open (plans/edge-shares.md): only a Catchment Duct's long-poll keeps it awake.
+        if share_landings:
+            hold("landing", f"{share_landings} Draws are landing from Shares (or bringing a replica up to date)")
+        # A Share Duct holds nothing open (plans/shares.md): only a Catchment Duct's long-poll keeps it awake.
         ducts = driver.db.execute("SELECT COUNT(*) FROM duct WHERE kind = 'catchment'").fetchone()[0]
         if ducts:
             hold("ducts", f"{ducts} Ducts poll their origin Catchments")

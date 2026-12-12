@@ -84,7 +84,30 @@ def get_settings(request: Request):
     db = _db(request)
     with locked(db):
         status["has_data"] = cloud.has_published_data(db)
+    status["share_store"] = _redacted_share_store(app.state.driver.share_store_setting())
     return status
+
+
+def _redacted_share_store(uri: str | None) -> str | None:
+    from ..edges import redact_storage
+
+    return redact_storage(uri) if uri else None
+
+
+class _ShareStoreBody(BaseModel):
+    share_store: str = ""  # empty: none (every Share then names its --store)
+
+
+@router.put("/catchment/share-store", dependencies=[auth.full])
+def put_share_store(request: Request, body: _ShareStoreBody):
+    """Where Shares live by default (plans/shares.md): a Share made without a store is kept at
+    ``{share_store}/{share}``. Existing Shares keep their stores."""
+    driver = request.app.state.driver
+    try:
+        driver.set_share_store(body.share_store.strip() or None)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {"share_store": _redacted_share_store(driver.share_store_setting())}
 
 
 def _catchment_name(db) -> str:
@@ -442,11 +465,11 @@ def _tar_size(file_sizes: list[int]) -> int:
 def sleep_readiness(request: Request):
     """Whether the Catchment could stop now (plans/sleep-readiness.md): ``can_sleep``, what keeps it up (``busy``),
     and when it next acts on its own (``wake_at``, with every reason in ``wakes``)."""
-    from .. import egress_worker
+    from .. import egress_worker, poller
     from ..sleep import readiness
 
     return readiness(request.app.state.driver, getattr(request.app.state, "app_supervisor", None),
-                     copy_tasks=len(egress_worker._copy_tasks))
+                     copy_tasks=len(egress_worker._copy_tasks), share_landings=len(poller.share_landings))
 
 
 @router.get("/catchment/usage", dependencies=[auth.full])

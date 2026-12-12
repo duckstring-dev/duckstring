@@ -292,7 +292,7 @@ def _edge_guard():
 
 
 def _share_guard():
-    """A request to an Edge Share (plans/edge-shares.md): the Share's own key, for the Share named in the path, or a
+    """A request to a Share (plans/shares.md): the Share's own key, for the Share named in the path, or a
     demand or full key. A Share's key opens nothing else."""
 
     def dep(request: Request, share: str) -> None:
@@ -319,7 +319,7 @@ full = _level_guard(Level.FULL)
 read_or_tap = _level_guard(Level.READ, allow_tap=True)  # the query routes: a read key or a Tap's key
 duck = _duck_guard()
 edge = _edge_guard()  # an Edge's report and state routes
-share = _share_guard()  # a request to an Edge Share, with its key
+share = _share_guard()  # a request to a Share, with its key
 
 
 def _has_level_guard(dependant) -> bool:

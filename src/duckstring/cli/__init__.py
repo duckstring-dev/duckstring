@@ -13,6 +13,7 @@ from . import pond as pond_cmd
 from . import puddle as puddle_cmd
 from . import refresh as refresh_cmd
 from . import secret as secret_cmd
+from . import share as share_cmd
 from . import spout as spout_cmd
 from . import window as window_cmd
 from .control import (
@@ -71,6 +72,7 @@ control_app.command("reset-contract")(reset_contract)
 control_app.command("failure-budget")(failure_budget)
 
 catchment_cmd.app.add_typer(duct_cmd.app, name="duct")
+catchment_cmd.app.add_typer(share_cmd.app, name="share")
 
 pond_cmd.app.command("deploy")(deploy)
 pond_cmd.app.command("remove")(remove_pond)

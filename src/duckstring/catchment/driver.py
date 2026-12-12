@@ -601,10 +601,10 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
             copies_of: dict[int, dict[str, list[str]]] = {}
             copy_rows = {r[0]: r[1:] for r in db.execute(
                 "SELECT ec.pond_id, ec.app_id, ec.edge, ec.source_name, ec.source_major FROM edge_copy ec")}
-            # An Edge Share's copies (plans/edge-shares.md): {copy pond id: (share, edge, source, major)}.
+            # A Share's copies (plans/shares.md): {copy pond id: (share, store, keep_ms, source, major, dest, edge)}.
             share_rows = {r[0]: r[1:] for r in db.execute(
-                "SELECT sc.pond_id, sc.share, es.edge, sc.source_name, sc.source_major FROM share_copy sc "
-                "JOIN edge_share es ON es.name = sc.share")}
+                "SELECT sc.pond_id, sc.share, s.store, s.keep_ms, sc.source_name, sc.source_major, sc.dest, s.edge "
+                "FROM share_copy sc JOIN share s ON s.name = sc.share")}
             for (name, major, pond_id, pv_id, version, source_path, kind, is_draw, is_spout, dbt, app, deployed_at,
                  exact_ints, external, is_copy, secrets) in rows:
                 self.meta[pond_key(name, major)] = {
@@ -635,8 +635,11 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
                                     "app_name": self.meta[app_key]["name"] if app_key in self.meta else None,
                                     "app_major": self.meta[app_key]["major"] if app_key in self.meta else None}
                 elif meta["is_copy"] and meta["pond_id"] in share_rows:
-                    share, edge, sname, smajor = share_rows[meta["pond_id"]]
-                    meta["copy"] = {"share": share, "app_key": None, "edge": edge, "source_name": sname,
+                    share, store, keep_ms, sname, smajor, dest, edge = share_rows[meta["pond_id"]]
+                    # To the Edge: "edge" names it and the job's storage is its Edge location (take_copy_jobs).
+                    meta["copy"] = {"share": share, "app_key": None, "dest": dest,
+                                    "edge": edge if dest == "edge" else None, "store": store,
+                                    "keep_s": keep_ms / 1000, "source_name": sname,
                                     "source_key": pond_key(sname, smajor), "source_major": smajor}
 
             for (name, major, pond_id, pv_id, _version, _source_path, _kind, is_draw, is_spout, _dbt, app, _at, _x, _ext,
@@ -728,7 +731,7 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
                 # An App's freshness follows its Sources (the freshness a Pond Run would adopt now): a
                 # standing Wake completes it, in the engine, whenever they advance. It never solicits them.
                 pond_states[key].standing_wake = pond_states[key].standing_wake or is_app
-                # An Edge copy follows its Source as a Spout does (plans/edge-shares.md): a standing Wake delivers
+                # A copy follows its Source as a Spout does (plans/edge-shares.md, plans/shares.md): a standing Wake delivers
                 # after every Source Run, while the Catchment is awake anyway, so a reader never needs it woken.
                 # Demand reaching a copy (an Edge App's Refreshes and Taps, a Share's requests) still goes upstream.
                 pond_states[key].standing_wake = pond_states[key].standing_wake or bool(is_copy)
@@ -3569,7 +3572,7 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
             return out
 
     def requeue_transfer(self, pond: str, f: str) -> None:
-        """Put back a transfer the poller took but leaves to another of its steps (an Edge Duct's pass hands a
+        """Put back a transfer the poller took but leaves to another of its steps (a Share Duct's pass hands a
         Catchment Duct's transfers back)."""
         with self.lock:
             item = (pond, datetime.fromisoformat(f))
@@ -3649,43 +3652,45 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
 
     def create_duct(
         self, origin: str, remote_url: str, auth_headers: dict | None, upstream_id: str | None = None, *,
-        kind: str = "catchment", request_url: str | None = None, request_key: str | None = None,
+        kind: str = "catchment", via_url: str | None = None, request_url: str | None = None,
+        request_key: str | None = None,
     ) -> None:
         """Register (or update) a conduit from an upstream Catchment. ``auth_headers`` are the request
         headers to attach when dialling it — a secret at rest (duck.db is 0600). ``upstream_id`` is the
         upstream's stable identity (for cross-mesh edge resolution + cycle cutting).
 
-        An Edge Duct (``kind="edge"``, plans/edge-shares.md) draws from an Edge Share instead: ``remote_url`` is
-        the Share's storage URI, and requests for fresher data go to ``request_url`` with ``request_key`` (a
-        ``${secret:}``/``${env:}`` reference), when given."""
+        A Share Duct (``kind="share"``, plans/shares.md) draws from a Share instead: ``remote_url`` is the
+        Share's store URI, ``via_url`` an optional nearer store where this Catchment keeps a replica of it (made on
+        request, shared with other readers of that store), and requests for fresher data go to ``request_url``
+        with ``request_key`` (a ``${secret:}``/``${env:}`` reference), when given."""
         from ..egress import credentials
-        from ..storage import is_object_uri
+        from .shares import check_store
 
-        if kind not in ("catchment", "edge"):
-            raise ValueError(f"a Duct's kind is catchment or edge, not {kind!r}")
-        if kind == "edge":
-            if not (is_object_uri(remote_url) or remote_url.startswith("file://") or remote_url.startswith("/")):
-                raise ValueError("an Edge Duct reads an Edge Share's storage: an object-store URI or a directory")
+        if kind not in ("catchment", "share"):
+            raise ValueError(f"a Duct's kind is catchment or share, not {kind!r}")
+        if kind == "share":
+            check_store(remote_url)
+            via_url = check_store(via_url, "a via store") if (via_url or "").strip() else None
             request_url = (request_url or "").strip().rstrip("/") or None
             request_key = (request_key or "").strip() or None
             if request_key is not None and not credentials.whole_reference(request_key):
-                raise ValueError("an Edge Duct's key is a ${secret:NAME} or ${env:NAME} reference, never the value")
+                raise ValueError("a Share Duct's key is a ${secret:NAME} or ${env:NAME} reference, never the value")
             if request_key is not None and request_url is None:
-                raise ValueError("an Edge Duct's key goes with --request, the address its requests go to")
+                raise ValueError("a Share Duct's key goes with --request, the address its requests go to")
         else:
-            request_url = request_key = None
+            via_url = request_url = request_key = None
         with self.lock:
             self.db.execute(
-                "INSERT INTO duct (origin_catchment, remote_url, auth_json, upstream_id, kind, request_url, "
-                "request_key) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(origin_catchment) DO UPDATE SET "
+                "INSERT INTO duct (origin_catchment, remote_url, auth_json, upstream_id, kind, via_url, request_url, "
+                "request_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(origin_catchment) DO UPDATE SET "
                 "remote_url = excluded.remote_url, auth_json = excluded.auth_json, "
-                "upstream_id = excluded.upstream_id, kind = excluded.kind, request_url = excluded.request_url, "
-                "request_key = excluded.request_key",
+                "upstream_id = excluded.upstream_id, kind = excluded.kind, via_url = excluded.via_url, "
+                "request_url = excluded.request_url, request_key = excluded.request_key",
                 (origin, remote_url, json.dumps(auth_headers) if auth_headers else None, upstream_id, kind,
-                 request_url, request_key),
+                 via_url, request_url, request_key),
             )
             self.db.commit()
-        if kind == "edge":
+        if kind == "share":
             self.check_duct(origin)
 
     def destroy_duct(self, origin: str) -> bool:
@@ -3742,8 +3747,9 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
 
         with self.lock:
             out = []
-            for did, origin, url, kind, request_url in self.db.execute(
-                "SELECT id, origin_catchment, remote_url, kind, request_url FROM duct ORDER BY origin_catchment"
+            for did, origin, url, kind, via_url, request_url in self.db.execute(
+                "SELECT id, origin_catchment, remote_url, kind, via_url, request_url FROM duct "
+                "ORDER BY origin_catchment"
             ).fetchall():
                 members = [
                     {"pond": n, "major": mj, "incremental": bool(inc)}
@@ -3753,7 +3759,8 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
                     )
                 ]
                 out.append({"origin": origin, "kind": kind,
-                            "remote_url": redact_storage(url) if kind == "edge" else url,
+                            "remote_url": redact_storage(url) if kind == "share" else url,
+                            "via_url": redact_storage(via_url) if via_url else None,
                             "request_url": request_url, "ponds": members})
             return out
 
@@ -3761,9 +3768,9 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
         """Ducts with auth resolved — for the poller only (never serialised to a client)."""
         with self.lock:
             out = []
-            for did, origin, url, auth_json, upstream_id, kind, request_url, request_key in self.db.execute(
-                "SELECT id, origin_catchment, remote_url, auth_json, upstream_id, kind, request_url, request_key "
-                "FROM duct"
+            for did, origin, url, auth_json, upstream_id, kind, via_url, request_url, request_key in self.db.execute(
+                "SELECT id, origin_catchment, remote_url, auth_json, upstream_id, kind, via_url, request_url, "
+                "request_key FROM duct"
             ).fetchall():
                 members = []
                 for n, mj in self.db.execute(
@@ -3779,13 +3786,14 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
                 out.append({
                     "origin": origin, "remote_url": url, "upstream_id": upstream_id,
                     "auth": json.loads(auth_json) if auth_json else {},
-                    "members": members, "kind": kind, "request_url": request_url, "request_key": request_key,
+                    "members": members, "kind": kind, "via_url": via_url, "request_url": request_url,
+                    "request_key": request_key,
                 })
             return out
 
     def check_duct(self, origin: str | None = None) -> bool:
-        """Ask the poller to read an Edge Duct's Share now (``None``: every Edge Duct), rather than at its next
-        idle check: what a Share delivery's notification calls (plans/edge-shares.md). Returns whether the Duct
+        """Ask the poller to read a Share Duct's Share now (``None``: every Share Duct), rather than at its next
+        idle check: what a Share delivery's notification calls (plans/shares.md). Returns whether the Duct
         exists."""
         with self.lock:
             if origin is not None and first_row(self.db.execute(
@@ -3800,7 +3808,7 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
         return True
 
     def take_duct_checks(self) -> set:
-        """The Edge Ducts asked to be read now (``None`` in the set: all of them), drained."""
+        """The Share Ducts asked to be read now (``None`` in the set: all of them), drained."""
         with self.lock:
             checks, self._duct_checks = getattr(self, "_duct_checks", set()), set()
             return checks

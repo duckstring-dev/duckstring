@@ -1,6 +1,6 @@
 ---
 title: duckstring edge
-description: Define the Edges that Apps' files are published to, and the Edge Shares other Catchments draw from.
+description: Define the Edges that Apps' files are published to.
 sidebar_label: edge
 ---
 
@@ -46,48 +46,4 @@ Lists the defined Edges, with their storage, Python and platform, address and co
 duckstring edge rm NAME
 ```
 
-Removes an Edge's definition. Each App is taken off it, so the Edge no longer serves it, and Apps the Edge ran run on the Catchment again. The files in the Edge's storage are left there. An Edge holding [Shares](#share) can't be removed until they are. Needs full access.
-
-## `share`
-
-An Edge Share keeps some of this Catchment's Pond lines in an Edge's storage, for other Catchments to draw with an [Edge Duct](catchment.md#duct-edge). After every Run of a line, its published tables are copied into the Share, sending only the files that changed. Reading the Share never involves this Catchment, so it can sleep while others read. Its layout is described in [Formats](../formats.md#edge-shares).
-
-### `share add`
-
-```bash
-duckstring edge share add NAME POND[@MAJOR]... --edge EDGE [--requests --fresh-within D]
-```
-
-Defines a Share, or changes one, replacing its lines and settings. A Pond named without a major version means its highest deployed major. A line that isn't deployed yet is copied once it is. Needs full access.
-
-| Option | Description |
-|---|---|
-| `--edge`, `-e` | The Edge whose storage holds the Share. |
-| `--requests` | The Share takes requests for fresher data from the Catchments drawing it. A request runs this Catchment's pipeline as a [Refresh](refresh.md) of the line does. The first time a Share takes requests, its key is printed, once: only a hash of it is kept. |
-| `--fresh-within`, `-f` | Needed with `--requests`. A request asks for data no fresher than this, whatever the requester wants, so requests never make the pipeline run more often than this. `0` lets a request ask for data as fresh as it wants. |
-
-Without `--requests`, a Share holds whatever its lines' own Refreshes produce. Changing a Share to take no requests discards its key.
-
-### `share ls`
-
-```bash
-duckstring edge share ls
-```
-
-Lists the Shares, with each line's freshness as copied. Needs read access.
-
-### `share rm`
-
-```bash
-duckstring edge share rm NAME
-```
-
-Removes a Share and deletes its files from the Edge's storage, so Catchments drawing it stop receiving data. Needs full access.
-
-### `share rotate`
-
-```bash
-duckstring edge share rotate NAME
-```
-
-Replaces the key of a Share that takes requests and prints the new one, once. The old key stops working at once. Needs full access.
+Removes an Edge's definition. Each App is taken off it, so the Edge no longer serves it, and Apps the Edge ran run on the Catchment again. The files in the Edge's storage are left there. An Edge that [Shares](catchment.md#shares) are offered on can't be removed until they are. Needs full access.

@@ -5,8 +5,9 @@ A duct carries the upstream's URL + auth headers (forwarded from the CLI's regis
 ``duct create``). The poller (see ``app.py``) uses them to dial the upstream; the auth is never
 returned to a client (``list_ducts`` redacts it).
 
-An Edge Duct (``kind: edge``, plans/edge-shares.md) draws from an Edge Share: its ``remote_url`` is the
-Share's storage URI, read directly; it holds no connection to the source Catchment.
+A Share Duct (``kind: share``, plans/shares.md) draws from a Share: its ``remote_url`` is the Share's store URI,
+read directly, and its ``via_url`` an optional nearer store holding a replica; it holds no connection to the source
+Catchment.
 """
 
 from __future__ import annotations
@@ -29,18 +30,19 @@ class _CreateDuctBody(BaseModel):
     remote_url: str
     auth_headers: dict[str, str] | None = None
     upstream_id: str | None = None
-    kind: str = "catchment"           # "edge": remote_url is an Edge Share's storage URI
-    request_url: str | None = None    # an Edge Duct's address for requests (the source Catchment, or a relay)
+    kind: str = "catchment"           # "share": remote_url is a Share's store URI
+    via_url: str | None = None        # a Share Duct's nearer store, holding its replica of the Share
+    request_url: str | None = None    # a Share Duct's address for requests (the source Catchment, or a relay)
     request_key: str | None = None    # the ${secret:}/${env:} reference sent with them
 
 
 @router.post("/duct", dependencies=[auth.full])
 def create_duct(body: _CreateDuctBody, request: Request):
-    """Register (or update) a conduit from an upstream Catchment, or from an Edge Share."""
+    """Register (or update) a conduit from an upstream Catchment, or from a Share."""
     try:
         _driver(request).create_duct(
             body.origin, body.remote_url.rstrip("/"), body.auth_headers, body.upstream_id, kind=body.kind,
-            request_url=body.request_url, request_key=body.request_key,
+            via_url=body.via_url, request_url=body.request_url, request_key=body.request_key,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
@@ -49,7 +51,7 @@ def create_duct(body: _CreateDuctBody, request: Request):
 
 @router.post("/duct/{origin}/check", dependencies=[auth.full])
 def check_duct(origin: str, request: Request):
-    """Read an Edge Duct's Share now rather than at its next idle check: for a notification that the Share has
+    """Read a Share Duct's Share now rather than at its next idle check: for a notification that the Share has
     been delivered (an object store's write event, or a hosting platform)."""
     if not _driver(request).check_duct(origin):
         raise HTTPException(status_code=404, detail=f"No duct from '{origin}'")
@@ -74,8 +76,8 @@ def _upstream_version(driver, origin: str, pond: str, major: int) -> str | None:
     target = next((d for d in driver.duct_targets() if d["origin"] == origin), None)
     if target is None:
         return None
-    if target.get("kind") == "edge":
-        from ...edge.share import line_freshness
+    if target.get("kind") == "share":
+        from ...shares import line_freshness
         from ...storage import get_storage
 
         try:
@@ -129,8 +131,8 @@ async def sync_duct(origin: str, request: Request):
     target = next((d for d in driver.duct_targets() if d["origin"] == origin), None)
     if target is None:
         raise HTTPException(status_code=404, detail=f"No duct from '{origin}'")
-    if target.get("kind") == "edge":
-        return _sync_edge(driver, origin, target)
+    if target.get("kind") == "share":
+        return _sync_share(driver, origin, target)
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=5.0)) as client:
             resp = await client.get(f"{target['remote_url']}/api/status", headers=target["auth"])
@@ -149,19 +151,19 @@ async def sync_duct(origin: str, request: Request):
     return {"ok": True, "added": added}
 
 
-def _sync_edge(driver, origin: str, target: dict) -> dict:
-    """Draw every line an Edge Share's ``share.json`` lists."""
-    from ...edge.share import line_freshness, manifest
+def _sync_share(driver, origin: str, target: dict) -> dict:
+    """Draw every line a Share's ``share.json`` lists."""
     from ...keys import split_pond_key
+    from ...shares import line_freshness, manifest
     from ...storage import get_storage
 
     try:
         share = get_storage(target["remote_url"])
         found = manifest(share)
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=502, detail=f"Could not read the Edge Share '{origin}': {exc}") from None
+        raise HTTPException(status_code=502, detail=f"Could not read the Share '{origin}': {exc}") from None
     if found is None:
-        raise HTTPException(status_code=502, detail=f"'{origin}' holds no Edge Share (no share.json)")
+        raise HTTPException(status_code=502, detail=f"'{origin}' holds no Share (no share.json)")
     added = []
     for line in found.get("lines") or []:
         name, major = split_pond_key(line)

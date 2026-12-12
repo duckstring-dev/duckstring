@@ -1,5 +1,5 @@
-"""Edge Shares (plans/edge-shares.md): a source Catchment's named spaces in an Edge's storage, holding Pond lines for
-other Catchments to draw through Edge Ducts, and the requests those Catchments send for fresher data."""
+"""Shares (plans/shares.md): a source Catchment's named sets of Pond lines, kept in a store for other Catchments to
+draw through Share Ducts, and the requests those Catchments send for fresher data."""
 
 from __future__ import annotations
 
@@ -20,21 +20,22 @@ def _driver(request: Request):
 
 class _ShareBody(BaseModel):
     name: str
-    edge: str
     lines: list[str]                       # "name@major" (or "name": its highest deployed major)
+    store: str | None = None               # where it lives (default: the share_store setting plus /{name})
+    edge: str | None = None                # the Edge it is offered on (an Edge Share)
+    keep_s: float | None = None            # how long the store keeps a file the source dropped (default 1 h)
     fresh_within_s: float | None = None    # set: the Share takes Refresh requests, no fresher than this
 
 
 @router.get("/shares", dependencies=[auth.read])
 def list_shares(request: Request):
-    """The Edge Shares, with their lines and each copy's freshness. Keys are never listed."""
+    """The Shares, with their lines and each copy's freshness. Keys are never listed."""
     return {"shares": _driver(request).list_shares()}
 
 
 @router.post("/shares", dependencies=[auth.full])
 def upsert_share(request: Request, body: _ShareBody):
-    """Define (or redefine) an Edge Share. A Share that takes requests answers its key once, when it first has
-    one."""
+    """Define (or redefine) a Share. A Share that takes requests answers its key once, when it first has one."""
     driver = _driver(request)
     lines = []
     for spec in body.lines:
@@ -49,8 +50,10 @@ def upsert_share(request: Request, body: _ShareBody):
                                     detail=f"{spec!r} isn't deployed here: name its major ({spec}@MAJOR)") from None
         lines.append((name, major))
     fresh = timedelta(seconds=body.fresh_within_s) if body.fresh_within_s is not None else None
+    keep = timedelta(seconds=body.keep_s) if body.keep_s is not None else None
     try:
-        share, key = driver.add_share(body.name, body.edge, lines, fresh_within=fresh)
+        share, key = driver.add_share(body.name, lines, store=body.store, edge=body.edge or None, keep=keep,
+                                      fresh_within=fresh)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     return {"share": share, "key": key}
@@ -58,7 +61,7 @@ def upsert_share(request: Request, body: _ShareBody):
 
 @router.delete("/shares/{share}", dependencies=[auth.full])
 def delete_share(request: Request, share: str):
-    """Remove a Share: its copies stop, and its files are deleted from the Edge."""
+    """Remove a Share: its copies stop, and its files are deleted from its store (and its Edge location)."""
     try:
         _driver(request).remove_share(share)
     except KeyError:
@@ -86,7 +89,8 @@ class _RequestBody(BaseModel):
 @router.post("/shares/{share}/refresh", dependencies=[auth.share])
 def share_refresh(request: Request, share: str, body: _RequestBody):
     """A consumer's request for fresher data on a Share's line, bounded by the Share's ``fresh_within``. Answers
-    ``{requested, freshness}``: the freshness asked of the line (``null`` when it is already that fresh)."""
+    ``{requested, freshness, deferred}``: the freshness asked of the line (``null`` when it is already that
+    fresh), and when a part the bound held back will be asked for."""
     try:
         return _driver(request).share_request(share, body.pond, body.major, body.at)
     except KeyError as exc:

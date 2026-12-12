@@ -92,10 +92,12 @@ Removes a registration. For a Catchment on this machine, asks whether to delete 
 ### `settings`
 
 ```bash
-duckstring catchment settings [-c NAME] [--data-root URI]
+duckstring catchment settings [-c NAME] [--data-root URI] [--share-store URI]
 ```
 
 Shows the Catchment's cloud configuration, including whether cloud compute is enabled. With `--data-root`, sets where published tables are stored (`s3://`, `gs://`, `az://`, `abfss://` or a shared path). The data root can only be changed before any Pond has published data. The data root's scheme picks the Catchment's cloud (`s3://` AWS, `az://` or `abfss://` Azure, `gs://` Google Cloud), and cloud compute is enabled once that cloud's credentials are available to the Catchment. The output's `compute` line says whether it is, and why not.
+
+With `--share-store`, sets where [Shares](#shares) live by default: a Share made without `--store` is kept at the share store followed by its name. Existing Shares keep their stores, and an empty value removes the setting. The output's `shares` line shows it.
 
 ### `rotate-keys`
 
@@ -200,11 +202,58 @@ Returns every Pond to its freshly deployed state: deletes all published data and
 | `--clear-history` | Also delete all run history. |
 | `--yes`, `-y` | Skip the confirmation. |
 
+## Shares
+
+A Share keeps some of this Catchment's Pond lines in a store that other Catchments read, so they can draw the lines with a [Share Duct](#duct-share) without calling this Catchment or keeping it awake. After every Run of a line, its published tables are copied into the store, sending only the files that changed. The store's layout is described in [Formats](../formats.md#shares).
+
+### `share add`
+
+```bash
+duckstring catchment share add NAME POND[@MAJOR]... [-c NAME] [--store URI] [--edge EDGE] [--keep D]
+                               [--requests --fresh-within D]
+```
+
+Defines a Share, or changes one, replacing its lines and settings. A Pond named without a major version means its highest deployed major. A line that isn't deployed yet is copied once it is. Needs full access.
+
+| Option | Description |
+|---|---|
+| `--store`, `-s` | Where the Share lives: an object-store URI (`s3://`, `gs://`, `az://`, `abfss://`) or an absolute path, with credentials as [references](../formats.md#credential-references). Defaults to the [share store](#settings) followed by `/NAME`. |
+| `--edge`, `-e` | Offer it on this [Edge](edge.md), making it an Edge Share. After every Run, the Share is also copied to the Edge's storage, under `shares/NAME`, for Catchments anywhere to read. |
+| `--keep` | How long the store keeps a file the Pond no longer publishes, for readers still copying it. Default `1h`. |
+| `--requests` | The Share takes requests for fresher data from the Catchments drawing it. A request runs this Catchment's pipeline as a [Refresh](refresh.md) of the line does. The first time a Share takes requests, its key is printed, once: only a hash of it is kept. |
+| `--fresh-within`, `-f` | Needed with `--requests`: a request asks for data no older than this at most, so requests never make the pipeline run more often than this. `0` lets every request ask for data as fresh as it wants. |
+
+Without `--requests`, a Share holds whatever its lines' own Refreshes produce. Changing a Share to take no requests discards its key.
+
+### `share ls`
+
+```bash
+duckstring catchment share ls [-c NAME]
+```
+
+Lists the Shares, with their stores and each line's freshness as copied. Store URIs show credential references, never values. Needs read access.
+
+### `share rm`
+
+```bash
+duckstring catchment share rm NAME [-c NAME]
+```
+
+Removes a Share and deletes its files from its store, and from its Edge for an Edge Share, so Catchments drawing it stop receiving data. Needs full access.
+
+### `share rotate`
+
+```bash
+duckstring catchment share rotate NAME [-c NAME]
+```
+
+Replaces the key of a Share that takes requests and prints the new one, once. The old key stops working at once. Needs full access.
+
 ## Ducts
 
 A duct lets a Catchment consume Ponds from another Catchment. Each consumed Pond appears locally as a Pond Draw, which copies its data across when it changes and passes demand back upstream. Ducts are configured on the consuming Catchment, and the upstream Catchment must be registered with the CLI.
 
-A duct holds the upstream Catchment's credentials, so only connect Catchments that trust each other fully. An Edge Duct reads an [Edge Share](edge.md#share) instead, and holds only credentials to read the Share's storage and, optionally, the Share's key.
+A duct holds the upstream Catchment's credentials, so only connect Catchments that trust each other fully. A Share Duct reads a [Share](#shares) instead, and holds only credentials to read the Share's store and, optionally, the Share's key.
 
 ### `duct create`
 
@@ -214,17 +263,19 @@ duckstring catchment duct create UPSTREAM [-c NAME] [--sync]
 
 Creates a duct from the registered Catchment `UPSTREAM` into the consuming Catchment. `--sync` also draws every Pond the upstream exposes.
 
-### `duct edge`
+### `duct share`
 
 ```bash
-duckstring catchment duct edge NAME STORAGE [-c NAME] [--request URL --key REF] [--sync]
+duckstring catchment duct share NAME STORE [-c NAME] [--via URI] [--request URL --key REF] [--sync]
 ```
 
-Creates an Edge Duct, which draws from an [Edge Share](edge.md#share) instead of a Catchment. `STORAGE` is the Share's location in its Edge's storage, as an object-store URI (such as `s3://bucket/prefix/shares/open?endpoint=https://host&key_id=${secret:KEY}&secret=${secret:SECRET}`) or a directory, with credentials as [references](../formats.md#credential-references). The Share is read straight from there, so the Catchment that shares it is never called and neither side keeps the other awake. `NAME` is how the other duct commands refer to it, and `--sync` draws every line the Share holds.
+Creates a Share Duct, which draws from a [Share](#shares) instead of a Catchment. `STORE` is the Share's store, as an object-store URI (such as `s3://bucket/shares/open?key_id=${secret:KEY}&secret=${secret:SECRET}`) or an absolute path, with credentials as [references](../formats.md#credential-references). The Share is read straight from there, so the Catchment that shares it is never called and neither side keeps the other awake. `NAME` is how the other duct commands refer to it, and `--sync` draws every line the Share holds.
 
-A Draw from an Edge Duct is as fresh as the Share. When local Ponds need fresher data, `--request` sends the request to the Catchment sharing it, with the Share's key from `--key` (a `${secret:NAME}` or `${env:NAME}` reference). Without them, the request waits until the Share catches up.
+`--via` names a store near this Catchment where it keeps a copy of the Share, for a Share whose store is in another region or cloud. The copy is brought up to date only when a Draw needs newer data than it holds, and is shared with other Catchments naming the same store, each of which can write to it. A file is taken from the copy only when it matches the checksum the sharing Catchment recorded; otherwise it is read from the Share's store. For an [Edge Share](#share-add), `STORE` can be the Share's location in the Edge's storage.
 
-The Share is read every time the duct is polled while a Draw waits on it, and otherwise every 5 minutes.
+A Draw from a Share Duct is as fresh as the Share. When local Ponds need fresher data, `--request` sends the request to the Catchment sharing it, with the Share's key from `--key` (a `${secret:NAME}` or `${env:NAME}` reference). Without them, the request waits until the Share catches up.
+
+The Share is read every 10 seconds while a Draw waits on it, and otherwise every 5 minutes.
 
 ### `duct check`
 
@@ -232,7 +283,7 @@ The Share is read every time the duct is polled while a Draw waits on it, and ot
 duckstring catchment duct check NAME [-c NAME]
 ```
 
-Reads an Edge Duct's Share now, rather than at its next check. For a notification that the Share has changed, such as an object store's write event.
+Reads a Share Duct's Share now, rather than at its next check. For a notification that the Share has changed, such as an object store's write event.
 
 ### `duct add`
 
@@ -256,7 +307,7 @@ Stops drawing a Pond and removes its Pond Draw.
 duckstring catchment duct sync UPSTREAM [-c NAME]
 ```
 
-Draws every Pond the upstream currently exposes, or every line an Edge Share holds.
+Draws every Pond the upstream currently exposes, or every line a Share holds.
 
 ### `duct ls`
 

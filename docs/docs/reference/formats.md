@@ -81,12 +81,12 @@ Credentials and options are query parameters on the URI. Ducks read the data roo
 | `secret` | Secret access key. |
 | `region` | Region. Defaults to `AWS_REGION` or `AWS_DEFAULT_REGION`. |
 | `endpoint` | An S3-compatible endpoint such as `http://minio:9000`, using path-style addressing. Also settable as `DUCKSTRING_S3_ENDPOINT`. |
-| `credentials_url` | An HTTPS address, URL-encoded, that hands out short-lived keys in place of `key_id` and `secret`. It is sent a `POST` and answers with JSON: `key_id`, `secret`, and optionally `session_token` and `expires_at` (ISO 8601). The keys are fetched again once less than 10 minutes of their life remain, or every 15 minutes without an `expires_at`. |
+| `credentials_url` | An HTTPS address, URL-encoded, that hands out short-lived keys in place of `key_id` and `secret` (see [Credentials from a URL](#credentials-from-a-url)). |
 | `credentials_token` | A bearer token sent to `credentials_url`, as a reference. |
 
 ```text
 s3://my-lake/duckstring?region=eu-west-2&key_id=${env:AWS_KEY}&secret=${env:AWS_SECRET}
-s3://shared/edge/shares/open?credentials_url=https%3A%2F%2Fkeys.example.com%2Fopen&credentials_token=${secret:OPEN_TOKEN}
+s3://shared/shares/open?credentials_url=https%3A%2F%2Fkeys.example.com%2Fopen&credentials_token=${secret:OPEN_TOKEN}
 ```
 
 ### Google Cloud Storage
@@ -96,6 +96,7 @@ s3://shared/edge/shares/open?credentials_url=https%3A%2F%2Fkeys.example.com%2Fop
 | `credentials` | A service-account key: the path to its JSON file, or the JSON itself as a reference. Without it, Google's application default credentials are used: `GOOGLE_APPLICATION_CREDENTIALS`, the service account attached to the machine, or a `gcloud auth application-default login`. `anon` reads a public bucket without credentials. |
 | `key_id`, `secret` | HMAC keys. They cover reading and writing tables, but listing and small files still need Google credentials, so a data root can't use HMAC keys alone. |
 | `endpoint` | Another endpoint, such as an emulator. |
+| `credentials_url`, `credentials_token` | Short-lived access tokens from a URL, in place of the others (see [Credentials from a URL](#credentials-from-a-url)). |
 
 DuckDB reads and writes with an access token made from the Google credentials, which is renewed while less than 40 minutes of its hour remain.
 
@@ -113,6 +114,7 @@ gs://my-lake/duckstring?credentials=/etc/duckstring/gcs-key.json
 | `account_key` | An account key. Defaults to `AZURE_STORAGE_ACCOUNT_KEY`. |
 | `sas_token` | A shared access signature. Defaults to `AZURE_STORAGE_SAS_TOKEN`. |
 | `tenant_id`, `client_id`, `client_secret` | A service principal. Default to `AZURE_STORAGE_TENANT_ID`, `AZURE_STORAGE_CLIENT_ID` and `AZURE_STORAGE_CLIENT_SECRET`. |
+| `credentials_url`, `credentials_token` | Short-lived shared access signatures from a URL, used before the others (see [Credentials from a URL](#credentials-from-a-url)). |
 
 The first credential that is set is used, in the order of the table. With none, the Azure default credential chain is used: the `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET` variables, workload identity, a managed identity, or the Azure CLI's login.
 
@@ -120,6 +122,18 @@ The first credential that is set is used, in the order of the table. With none, 
 abfss://lake@acmedata.dfs.core.windows.net/duckstring
 az://lake/duckstring?account_name=acmedata&account_key=${env:AZURE_KEY}
 ```
+
+### Credentials from a URL
+
+A store reached with credentials someone else mints, such as a [Share](cli/catchment.md#shares) another organisation grants access to, takes `credentials_url` (an HTTPS address, URL-encoded) and `credentials_token` (a bearer token for it, as a reference). The address is sent a `POST` and answers with JSON holding the store's credentials and optionally `expires_at` (ISO 8601):
+
+| Store | Credentials |
+|---|---|
+| S3 | `key_id`, `secret`, and optionally `session_token`. |
+| Google Cloud Storage | `token`: an OAuth access token. |
+| Azure | `sas`: a shared access signature. |
+
+They are fetched again once less than 10 minutes of their life remain, or every 15 minutes without an `expires_at`. Stores naming the same address and token share one answer, so a credential covering two buckets lets a copy between them run on the storage service.
 
 ## Destination URIs
 
@@ -264,7 +278,7 @@ apps/{name}/m{major}/
     static.json                 an index of static/
   sources/{source}/m{major}/data/   each Source's published tables, on an Edge with compute
   freshness.json                the freshness of those copies, on an Edge with compute
-shares/{share}/                 an Edge Share, for other Catchments to draw
+shares/{share}/                 an Edge Share's second copy, kept by the sharing Catchment (see Shares)
 envs/{key}.tar.gz               Python environments, shared by Apps with the same lock
 images/{version}/packages.txt   what the Edge's image installs, for a Duckstring version
 ```
@@ -321,38 +335,6 @@ For an App whose Edge has compute, the Catchment keeps a copy of each Source's p
 
 Times are UTC ISO 8601.
 
-### Edge Shares
-
-An [Edge Share](cli/edge.md#share) is kept under `shares/{share}/`:
-
-```text
-shares/{share}/
-  share.json                    what the Share holds
-  {pond}/m{major}/data/         each line's published tables, laid out as on a data root
-  {pond}/m{major}/freshness.json   the line's freshness as copied
-```
-
-Each line is copied as an App's Sources are (above): after every Run of the line, only the files that changed, with `_trickle.json` written last and removed files kept for 15 minutes. A reader that finds a file gone starts again from the newer `_trickle.json`.
-
-`share.json` is written when the Share is defined or changed:
-
-| Key | Description |
-|---|---|
-| `format` | `1`. |
-| `share` | The Share's name. |
-| `catchment` | The name of the Catchment sharing it. |
-| `lines` | The lines it holds, as `NAME@MAJOR`. |
-| `requests` | `{"fresh_within_s": seconds}` when the Share takes requests for fresher data, else `null`. |
-
-A line's `freshness.json` is written after each copy:
-
-| Key | Description |
-|---|---|
-| `format` | `1`. |
-| `freshness` | The line's freshness as copied. |
-| `changed` | When the line's data last changed, as copied. |
-| `version` | The line's deployed version, which a [Draw](cli/catchment.md#duct-edge) takes for version pins. |
-
 ### Edge compute
 
 An Edge defined with [`--compute`](cli/edge.md#add) runs the Catchment's Apps' instances, and the Catchment runs none. The Catchment and the Edge exchange JSON over HTTPS, each sending the Edge's token as a bearer.
@@ -388,3 +370,46 @@ The Edge calls the Catchment with two routes:
 - `GET /api/edges/{name}/state`: the state the Catchment last sent, for an Edge that starts or has missed a sync.
 
 An Edge that sends no reports gets no Tap Refreshes for its Apps.
+
+## Shares
+
+A [Share](cli/catchment.md#shares)'s store holds:
+
+```text
+share.json                          what the Share holds
+{pond}/m{major}/data/               each line's published tables, laid out as on a data root
+{pond}/m{major}/data/_duckstring_sums.json   the MD5 of each of those files
+{pond}/m{major}/freshness.json      the line's freshness as copied
+```
+
+Each line is copied as an App's Sources are at an Edge (see [Sources at an Edge](#sources-at-an-edge)): after every Run of the line, only the files that changed, with `_trickle.json` written last. A file the line no longer publishes stays for the Share's `keep` (default 1 hour), and a reader that finds a file gone starts again from the newer `_trickle.json`. `_duckstring_sums.json` maps each file's path below `data/` to its MD5 as a hex string, and is written before `_trickle.json`.
+
+`share.json` is written when the Share is defined or changed:
+
+| Key | Description |
+|---|---|
+| `format` | `1`. |
+| `share` | The Share's name. |
+| `catchment` | The name of the Catchment sharing it. |
+| `lines` | The lines it holds, as `NAME@MAJOR`. |
+| `keep_s` | How long, in seconds, the store keeps a file the line no longer publishes. |
+| `edge` | `{"name", "path"}` for an Edge Share: the Edge it is offered on and its location in the Edge's storage, where the sharing Catchment keeps a second copy with this layout. Else `null`. |
+| `requests` | `{"fresh_within_s": seconds}` when the Share takes requests for fresher data, else `null`. |
+
+A line's `freshness.json` is written after each copy:
+
+| Key | Description |
+|---|---|
+| `format` | `1`. |
+| `freshness` | The line's freshness as copied. |
+| `changed` | When the line's data last changed, as copied. |
+| `version` | The line's deployed version, which a [Draw](cli/catchment.md#duct-share) takes for version pins. |
+
+### Replicas
+
+A [Share Duct](cli/catchment.md#duct-share) with `--via` keeps a replica of the Share in that store, with the same layout. A line's replica is brought up to date when a Draw needs data newer than the replica's `freshness.json` says it holds: the store's `freshness.json` is read first, the files are copied, and the replica's `freshness.json` is written last. A copy never replaces a replica's `_trickle.json` with an older Run's.
+
+While a Catchment copies a line, it holds `{pond}/m{major}/.duckstring-lease.json` in the replica, `{"holder": id, "until": time}`, renewed every minute and good for 5. Another Catchment needing the line waits while the lease is held and reads the replica once it is released, or copies the line itself once the lease has lapsed. The lease only saves copying the same files twice: two Catchments copying at once leave a correct replica. Every Catchment using a replica can write to it.
+
+A reader takes each file from the replica only when its MD5 matches the store's `_duckstring_sums.json`, and reads `_trickle.json`, `_duckstring_sums.json` and any other file from the Share's store.
+

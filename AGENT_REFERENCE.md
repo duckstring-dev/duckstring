@@ -91,7 +91,8 @@ src/duckstring/
                            # load_ripples: THE one collection of a Pond's Ripples (Python + SQL), used by discovery, Duck, runner.
   app.py                   # Apps: [app] validation (app_config), base_path, and the read-only handle duckstring.app.pond()
   edge/                    # Edges: layout and paths (__init__), publish (builds, pointers, prune), overlay (an App's env
-                           # for the Edge's platform), boot (an instance from Edge storage), copy, cache (the handle's), share (an Edge Duct's reads)
+                           # for the Edge's platform), boot (an instance from Edge storage), copy (re-exports shares.copy), cache (the handle's)
+  shares/                  # Shares: layout (__init__), copy (deliver: the copy into a store, sums), replica (land, lease, replicate)
   app_data.py              # Ponds reading Apps' Records and Media: read_records, MediaInput (plans/records-and-media.md)
   databricks_rest.py       # Databricks REST (httpx): auth (PAT > OAuth M2M > Entra), SQL statements + Arrow chunks, Volume
                            # files. Shared by the Databricks Flock engine, the Databricks Spout and volumes.py.
@@ -144,7 +145,7 @@ src/duckstring/
     app_lifecycle.py       #   trial/live/retired lines of an App with Records or Media, migration, cutover, purge
     egress_worker.py       #   delivers published output to Spouts, and Edge copies (edge/copy.py)
     edges.py               #   EdgesMixin (on the Driver): Edges, publishing Apps to them, copies, the compute contract
-    shares.py              #   SharesMixin (on the Driver): Edge Shares, their copy nodes, the key, requests
+    shares.py              #   SharesMixin (on the Driver): Shares, their copy nodes, the key, requests
     sleep.py               #   sleep readiness: can the Catchment stop now, and when it next acts (GET /catchment/sleep)
     alert_worker.py        #   drains the alert_delivery outbox → notifier.send
     providers/             #   the cloud seam: Provider per cloud (aws: Fargate/EC2, presets, gate, verify, instance types;
@@ -179,7 +180,8 @@ src/duckstring/
     window.py              #   window add|ls|rm POND
     tap.py                 #   refresh tap add|ls|rm|rotate POND (an app's access point; prints the key once)
     app.py                 #   app instances|logs APP (an App's processes; see Apps)
-    edge.py                #   edge ls|add|rm and edge share add|ls|rm|rotate (see Edges, Edge Shares)
+    edge.py                #   edge ls|add|rm (see Edges)
+    share.py               #   catchment share add|ls|rm|rotate (see Shares)
     control.py             #   wake/force/rebuild/repair/reset/wipe/sleep/kill/clear on any number of Ponds (control.select:
                            #   name or name@major, --all/--tree/--between/--downstream), plus reset-contract/failure-budget
     pond.py, deploy.py     #   pond init/demo/hydrate/run/deploy/remove/promote, and pond puddle … (cli/puddle.py)
@@ -446,44 +448,67 @@ Apps' instances itself; the Catchment runs none.
 - Not built: serving Edges from the Catchment (seam 1).
 - Tests: `tests/test_edge_apps.py` (fake compute `tests/edge_fake_compute.py`).
 
-## Edge Shares and Edge Ducts (`catchment/shares.py`, `routes/share.py`, `edge/share.py`, `poller._poll_edge`, migration `047`; see `plans/edge-shares.md`)
+## Shares and Share Ducts (`shares/`, `catchment/shares.py`, `routes/share.py`, `cli/share.py`, `poller._poll_share`, migration `047`; see `plans/shares.md`)
 
-Built 2026-12-11. Data offered to Catchments a source doesn't run, pulled from Edge storage so the source never pays
-per read or wakes for one (the author's model: a source flags data shareable, never deposits it). Cloud's grants,
-R2 temporary credentials and request relay are `private/duckstring-cloud/plans/edge-shares.md`.
-- **Source side**: `edge_share(name, edge, fresh_within_ms, key_hash)` + `edge_share_line(share, pond_name, major)`;
-  `edge share add NAME POND@MAJOR... --edge [--requests --fresh-within]` (a full upsert; the key `share_…` printed
-  once, kept on redefinition, dropped without `--requests`), `ls|rm|rotate`; routes `GET/POST /api/shares`,
-  `DELETE /api/shares/{share}`, `POST .../rotate` (full). Not an App, Spout or copy line. `remove_edge` 409s while
-  the Edge holds Shares.
+Built 2026-12-11 (as Edge Shares, reworked the same day). Data offered to Catchments a source doesn't run, pulled
+from a **store** (any storage URI) so the source never pays per read or wakes for one (the author's model: a source
+flags data shareable, never deposits it). Cloud's buckets per Org region, downscoped credentials, R2 and request
+relay are `private/duckstring-cloud/plans/shares-regions.md`.
+- **Source side**: `share(name, store, edge, keep_ms, fresh_within_ms, key_hash)` + `share_line(share, pond_name,
+  major, deferred_at)`; `catchment share add NAME POND@MAJOR... [--store] [--edge] [--keep] [--requests
+  --fresh-within]` (a full upsert; the key `share_…` printed once, kept on redefinition, dropped without
+  `--requests`), `ls|rm|rotate`; routes `GET/POST /api/shares`, `DELETE /api/shares/{share}`, `POST .../rotate`
+  (full). `--store` defaults to the `share_store` Catchment setting + `/{name}` (`catchment settings --share-store`,
+  `PUT /api/catchment/share-store`; `check_store`, `store_child`); none → refused. `rm` deletes the store's files
+  and an Edge Share's Edge location. `remove_edge` 409s while Shares are offered on the Edge.
 - **The copy is the Edge App copy** (`edges.py`), destination swapped: a node `share:{share}:{pond}` at the line's
-  major, `pond.is_copy` + `share_copy` row, made by `sync_share_copies` (from `sync_copies`); `take_copy_jobs` sends
-  `dest` = `shares/{share}` and `freshness_path`; `complete_copy_run` writes `{pond}/m{major}/freshness.json`
-  (`{format, freshness, changed, version}`); failures alert scoped to the Source. Layout: `shares/{share}/share.json`
-  (catchment, lines), `{pond}/m{major}/data/`. **Every copy has a standing Wake** (`reload`, `is_copy`), so copies
-  run after each Source Run whoever asked; no windows on copies (a window stamps its end, ahead of the data, and
-  incremental consumers would skip parts).
+  major, `pond.is_copy` + `share_copy` row (`dest` 'store'), made by `sync_share_copies` (from `sync_copies`); an
+  Edge Share adds `share-edge:{share}:{pond}` (`dest` 'edge', `meta.copy.edge` set) per line, its storage
+  `store_child(edge.storage, share_dir(share))`, so a failing Edge fails that copy alone; `take_copy_jobs` sends
+  `storage` = the store (or Edge location), `freshness_path`, `keep_s` and `sums`; `shares.copy.deliver` (moved from `edge/copy.py`,
+  which re-exports it) copies with `storage.copy_object`, keeps dropped files `keep` (default 1 h), and with `sums`
+  writes `_duckstring_sums.json` (MD5 per file, before the sidecar). `complete_copy_run` writes
+  `{pond}/m{major}/freshness.json` (`{format, freshness, changed, version}`); failures alert scoped to the Source.
+  `share.json` (catchment, lines, keep_s, edge `{name, path}`, requests), also at the Edge location. **Every copy has a standing Wake**
+  (`reload`, `is_copy`), so copies run after each Source Run whoever asked; no windows on copies (a window stamps
+  its end, ahead of the data, and incremental consumers would skip parts).
 - **Requests** (`POST /api/shares/{share}/refresh`, `auth.share`: the Share's key, else demand+): `share_request`
   Refreshes the copy at `min(at, now - fresh_within)` only when past its `end_f`. The part the bound holds back is
-  kept (`edge_share_line.deferred_at`, the newest `at`) and Refreshed at `at + fresh_within` by
-  `_tick_share_requests` (`scheduler_tick`; a wake in `sleep.readiness`); before, a consumer asking too early waited
-  until the source ran for its own reasons (found by Cloud's staging e2e, 2026-12-11).
-- **Consumer side**: a `duct` row with `kind = 'edge'` (`remote_url` = the Share's storage URI, `${env:}`/`${secret:}`
-  in its query; `request_url`, `request_key` a whole reference). `catchment duct edge NAME STORAGE [--request --key
-  --sync]`, `duct check NAME` (`POST /api/duct/{origin}/check` → `Driver.check_duct`). Sync reads `share.json`;
-  Draws are ordinary Pond Draws, their version from `freshness.json`. `poller._poll_edge`: reads a Share's
-  `freshness.json` on a check, while a Draw waits (the wait loop comes round every `EDGE_WAIT_POLL_S` = 10 s; storage
-  has no long-poll) or every `EDGE_IDLE_POLL_S` (300 s) → `observe_remote`; lands transfers with `edge/share.land`
-  (sidecar first, `_duckstring_landed.json` ledger, a file gone mid-landing retried `ATTEMPTS` = 3) then
-  `complete_draw_transfer`; sends a Draw's demand once per distinct value to `{request_url}/api/shares/{share}/refresh`.
-- **Credentials from a URL** (`storage._fetched_s3_credentials`): an `s3://` URI with `credentials_url=` (URL-encoded)
-  and `credentials_token=` (a reference) POSTs for `{key_id, secret, session_token?, expires_at?}`, cached per (url,
+  kept (`share_line.deferred_at`, the newest `at`) and Refreshed at `at + fresh_within` by `_tick_share_requests`
+  (`scheduler_tick`; a wake in `sleep.readiness`); before, a consumer asking too early waited until the source ran
+  for its own reasons (found by Cloud's staging e2e, 2026-12-11).
+- **Consumer side**: a `duct` row with `kind = 'share'` (`remote_url` = the store, `via_url` a nearer store for a
+  replica, `${env:}`/`${secret:}` in their queries; `request_url`, `request_key` a whole reference). `catchment duct
+  share NAME STORE [--via --request --key --sync]`, `duct check NAME` (`POST /api/duct/{origin}/check` →
+  `Driver.check_duct`). Sync reads `share.json`; Draws are ordinary Pond Draws, their version from
+  `freshness.json`. `poller._poll_share`: reads the store's `freshness.json` on a check, while a Draw waits (every
+  `SHARE_WAIT_POLL_S` = 10 s; storage has no long-poll) or every `SHARE_IDLE_POLL_S` (300 s) → `observe_remote`;
+  each transfer lands as its own task (`share_landings`, counted busy by `sleep.readiness`) via `_fetch_share_line`;
+  sends a Draw's demand once per distinct value to `{request_url}/api/shares/{share}/refresh`.
+- **Replicas** (`shares/replica.py`): with `via_url`, `replicate` first (store's `freshness.json` read first; done
+  when the replica's already `holds` the wanted freshness; else a best-effort `Lease` `.duckstring-lease.json`
+  `{holder, until}` in the replica's line dir, 5 min, renewed each minute, settle-and-reread on acquire; a waiter
+  polls and copies itself once it lapses; `deliver` then the replica's `freshness.json` last), then `land(store,
+  dest, replica=)`: sidecar and sums from the store, a file from the replica only when its MD5 matches, else from
+  the store (`from_store` counts them). `deliver` never sets a replica back (`behind`: the replica's
+  `_duckstring_run` newer). Holder = the Catchment's `catchment_meta` id. A replica's writers are every reader naming its via
+  store, so a via store is shared only within one trust domain (one team; on Cloud, one Organisation). An **Edge
+  Share** is a Share with `edge`: the source keeps a second copy at `shares/{share}` (`edge.share_dir`) after every
+  Run, readers read it with read-only credentials as their store (no `via`), and it goes with the Share. Decided
+  2026-12-11 (the author): readers must never write what other Orgs read, and per-Org replicas cross a region once
+  per Org, so on Cloud cross-Org cross-region and outside readers go through the Edge; replicas stay within an Org.
+- **Credentials from a URL** (`storage._fetched_credentials`, `_FETCHED_SHAPE`): any object-store URI with
+  `credentials_url=` (URL-encoded) and `credentials_token=` (a reference) POSTs for s3 `{key_id, secret,
+  session_token?}`, gs `{token}` (gcsfs `Credentials(token)`, DuckDB `BEARER_TOKEN`), az `{sas}` (adlfs `sas_token`,
+  DuckDB SAS connection string; checked before every other Azure credential) plus `expires_at?`, cached per (url,
   token) until 10 min of life remain (15 min without an expiry); both halves use them (fsspec rebuilt when they are
-  re-fetched: `_fs_generation`; DuckDB's secret gets `SESSION_TOKEN`; `credential_generation` bumps). Cloud mints R2
-  temporary credentials there (read-only, the Share's prefix, an hour). Errors name the host, never a value.
-- **Sleep**: only `kind = 'catchment'` ducts hold the Catchment awake, and demand resting on a stalled Edge Draw (and
+  re-fetched: `_fs_generation`; `credential_generation` bumps). One response serves every store naming it, so
+  `same_filesystem` (same scheme and params, or the same fs) holds for a store and its via store and
+  `copy_object` copies server-side (`fs.copy`: S3 CopyObject, GCS rewrite). Errors name the host, never a value.
+- **Sleep**: only `kind = 'catchment'` ducts hold the Catchment awake, and demand resting on a stalled Share Draw (and
   everything below it) isn't `busy` (`sleep._waiting_on_shares`).
-- Tests: `tests/test_edge_shares.py`.
+- Tests: `tests/test_shares.py`; `test_object_store` (server-side copy, fetched S3 keys), `test_cloud_storage`
+  (fetched GCS token and Azure SAS).
 
 ## Sleep readiness (`catchment/sleep.py`; see `plans/sleep-readiness.md`)
 

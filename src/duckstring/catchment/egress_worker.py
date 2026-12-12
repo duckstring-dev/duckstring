@@ -32,16 +32,17 @@ def _egress_spout(root: Path, job: dict, data_root: str | None = None) -> None:
 
 
 def _copy(root: Path, job: dict, data_root: str | None = None) -> dict:
-    """Deliver one copy of a Source line into an Edge's storage, for an Edge App (plans/edge-apps.md) or an Edge
-    Share (plans/edge-shares.md): under ``job["dest"]``, laid out as a data root. Blocking."""
+    """Deliver one copy of a Source line into an Edge's storage for an Edge App (plans/edge-apps.md), or into a
+    Share's store (plans/shares.md): under ``job["dest"]``, laid out as a data root. Blocking."""
     from ..edge import parts
-    from ..edge.copy import deliver
+    from ..shares.copy import GRACE_S, deliver
     from ..storage import get_storage
     from .registry import resolve_data_dir
 
     source = resolve_data_dir(Path(root), job["source"], job["source_major"], data_root, expected_f=job.get("expected_f"))
     dest = get_storage(job["storage"]).child(*parts(job["dest"]), job["source"], f"m{job['source_major']}", "data")
-    return deliver(source, dest)
+    keep = job.get("keep_s")
+    return deliver(source, dest, grace_s=GRACE_S if keep is None else keep, sums=bool(job.get("sums")))
 
 
 def _write_freshness(job: dict, freshness: dict) -> None:

@@ -559,3 +559,48 @@ def test_storage_with_credentials_fetched_from_a_url(s3_env, monkeypatch):
         get_storage(uri).exists("a.txt")
     assert "site.example" in str(err.value) and "grant has ended" in str(err.value)
     assert "tok-123" not in str(err.value) and _SECRET not in str(err.value)
+
+
+def test_a_copy_between_stores_with_one_credential_stays_on_the_server(s3_env, monkeypatch):
+    """A Share's store and a replica in another bucket, reached with one fetched credential: the copy is an S3
+    CopyObject (no bytes through this process); stores with different credentials go through it."""
+    from urllib.parse import quote
+
+    import httpx
+
+    from duckstring import storage
+    from duckstring.storage import copy_object, get_storage, same_filesystem
+
+    endpoint, client = s3_env
+    try:
+        client.create_bucket(Bucket="replicas")
+    except client.exceptions.BucketAlreadyOwnedByYou:
+        pass
+    monkeypatch.setattr(storage, "_fetched", {})
+    calls: list[str] = []
+
+    def post(url, headers=None, timeout=None):
+        calls.append(url)
+        return httpx.Response(200, json={"key_id": _KEY, "secret": _SECRET}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", post)
+    creds = f"?credentials_url={quote('https://site.example/creds')}&credentials_token=t"
+    store = get_storage(f"s3://{_BUCKET}/shares/s{creds}")
+    replica = get_storage(f"s3://replicas/shares/s{creds}")
+    store.write_bytes(b"part", "p", "m1", "data", "t.parquet")
+    assert same_filesystem(store, replica)
+
+    def no_bytes(*a, **k):
+        raise AssertionError("the copy read the file through this process")
+
+    cls, read = type(store), type(store).read_bytes
+    cls.read_bytes = no_bytes
+    try:
+        copy_object(store, replica, "p", "m1", "data", "t.parquet")
+    finally:
+        cls.read_bytes = read
+    assert client.get_object(Bucket="replicas", Key="shares/s/p/m1/data/t.parquet")["Body"].read() == b"part"
+    assert len(set(calls)) == 1  # one credential reached both stores
+
+    other = get_storage(f"s3://replicas/elsewhere?endpoint={quote(endpoint)}")
+    assert not same_filesystem(store, other)

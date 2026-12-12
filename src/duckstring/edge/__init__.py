@@ -3,7 +3,7 @@ At deploy, an App's static files, its code and its environment go to each Edge t
 serve the static files and start instances without the Catchment.
 
 This module is the layout in Edge storage, shared by the Catchment (:mod:`.publish`), an Edge's instances
-(:mod:`.boot`) and the Catchments drawing an Edge Share (:mod:`.share`)::
+(:mod:`.boot`) and the readers of an Edge Share (:mod:`duckstring.shares`)::
 
     {storage}/
       apps/{name}/m{major}/
@@ -15,10 +15,9 @@ This module is the layout in Edge storage, shared by the Catchment (:mod:`.publi
           code.tar.gz                 the deployed directory
           static/...                  the [app] static directory, file for file
           static.json                 {path: {size, sha256, type}}
-      shares/{share}/                 an Edge Share (plans/edge-shares.md), for other Catchments to draw
-        share.json                    {format, share, catchment, lines, requests}
-        {pond}/m{major}/data/...      each line's copy, laid out as a data root
-        {pond}/m{major}/freshness.json    {freshness, changed}, written after each delivery
+      shares/{share}/                 an Edge Share's replica (plans/shares.md), filled by its readers outside the
+                                      source's cloud, laid out as the Share is: {pond}/m{major}/data/ and
+                                      {pond}/m{major}/freshness.json
       envs/{key}.tar.gz               environment overlays, shared by every App with the same lock
       images/{version}/packages.txt   the Edge image's distributions for a Duckstring version
       media/                          reserved: Media for an Edge Catchment
@@ -38,7 +37,6 @@ CODE = "code.tar.gz"
 STATIC = "static"
 STATIC_INDEX = "static.json"
 FRESHNESS = "freshness.json"
-SHARE_MANIFEST = "share.json"
 
 # An Edge's name: as a Pool's or a Tap's, something that reads well on a command line.
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
@@ -62,16 +60,9 @@ def freshness_path(name: str, major: int) -> str:
 
 
 def share_dir(share: str) -> str:
-    """An Edge Share's root in Edge storage: its manifest, then each line laid out as a data root."""
+    """An Edge Share's location in Edge storage (plans/shares.md): a second copy of the Share, kept by its source and
+    laid out as its store is."""
     return f"shares/{share}"
-
-
-def share_manifest_path(share: str) -> str:
-    return f"{share_dir(share)}/{SHARE_MANIFEST}"
-
-
-def share_freshness_path(share: str, pond: str, major: int) -> str:
-    return f"{share_dir(share)}/{pond}/m{major}/{FRESHNESS}"
 
 
 def build_dir(name: str, major: int, build: str) -> str:

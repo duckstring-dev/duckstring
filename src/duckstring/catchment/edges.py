@@ -221,9 +221,9 @@ class EdgesMixin:
         if edge is None:
             raise KeyError(name)
         with self.lock:
-            shares = [r[0] for r in self.db.execute("SELECT name FROM edge_share WHERE edge = ? ORDER BY name", (name,))]
+            shares = [r[0] for r in self.db.execute("SELECT name FROM share WHERE edge = ? ORDER BY name", (name,))]
         if shares:
-            raise ValueError(f"Edge {name!r} holds Shares ({', '.join(shares)}): remove them first")
+            raise ValueError(f"Edge {name!r} offers Shares ({', '.join(shares)}): take it off them first")
         with self.lock:
             held = self.db.execute(
                 "SELECT pn.name, p.major FROM app_edge ae JOIN pond p ON p.id = ae.pond_id "
@@ -356,7 +356,7 @@ class EdgesMixin:
         return plan
 
     def sync_copies(self) -> bool:
-        """Create the copies the deployed Apps and the Edge Shares call for and remove the rest (caller holds the lock;
+        """Create the copies the deployed Apps and the Shares call for and remove the rest (caller holds the lock;
         :meth:`reload` calls it first). Returns whether anything changed."""
         plan = self._copy_plan()
         have = {(app_id, edge, sname): (pond_id, smajor) for pond_id, app_id, edge, sname, smajor in self.db.execute(
@@ -421,10 +421,12 @@ class EdgesMixin:
         db.execute("DELETE FROM pond WHERE id = ?", (pond_id,))
 
     def take_copy_jobs(self) -> list[dict]:
-        """Drain the copy runs the engine dispatched: each names the Source line to read, the Edge's storage, where
-        the copy goes there (``dest``, the directory laid out as a data root) and where its freshness is written. The
-        egress worker delivers them and reports through :meth:`complete_copy_run` or :meth:`fail_copy_run`."""
-        from ..edge import freshness_path, share_dir, share_freshness_path, sources_dir
+        """Drain the copy runs the engine dispatched: each names the Source line to read, the storage it goes to
+        (an Edge's, or a Share's store), where the copy goes there (``dest``, the directory laid out as a data root)
+        and where its freshness is written. The egress worker delivers them and reports through
+        :meth:`complete_copy_run` or :meth:`fail_copy_run`."""
+        from ..edge import freshness_path, share_dir, sources_dir
+        from ..shares import FRESHNESS
 
         with self.lock:
             pending, self._pending_copies = self._pending_copies, []
@@ -435,17 +437,23 @@ class EdgesMixin:
             for key, f in pending:
                 m = self.meta.get(key)
                 c = (m or {}).get("copy")
-                if c is None or c["source_key"] not in self.meta or c["edge"] not in edges:
+                if c is None or c["source_key"] not in self.meta or (c["edge"] is not None and c["edge"] not in edges):
                     continue
                 src = self.meta[c["source_key"]]
-                if c.get("share"):
-                    dest = share_dir(c["share"])
-                    fresh = share_freshness_path(c["share"], src["name"], src["major"])
+                if c.get("share"):  # the Share's store or Edge location, laid out as a data root (plans/shares.md)
+                    from .shares import store_child
+
+                    storage = c["store"] if c["edge"] is None else store_child(edges[c["edge"]], share_dir(c["share"]))
+                    dest = ""
+                    fresh = f"{src['name']}/m{src['major']}/{FRESHNESS}"
+                    keep, sums = c["keep_s"], True
                 else:
-                    dest = sources_dir(c["app_name"], c["app_major"])
+                    storage, dest = edges[c["edge"]], sources_dir(c["app_name"], c["app_major"])
                     fresh = freshness_path(c["app_name"], c["app_major"])
-                jobs.append({"copy_key": key, "f": f.isoformat(), "edge": c["edge"], "storage": edges[c["edge"]],
+                    keep, sums = None, False
+                jobs.append({"copy_key": key, "f": f.isoformat(), "edge": c["edge"], "storage": storage,
                              "dest": dest, "freshness_path": fresh, "share": c.get("share"),
+                             "keep_s": keep, "sums": sums,
                              "app": c.get("app_name"), "app_major": c.get("app_major"),
                              "source": src["name"], "source_major": src["major"],
                              "expected_f": self.published_f(src["name"], src["major"])})
@@ -497,8 +505,9 @@ class EdgesMixin:
             c = self.meta[key]["copy"]
             if c.get("share"):
                 src = self.meta.get(c["source_key"], {})
+                where = f" to Edge {c['edge']}" if c["edge"] else ""
                 self._alert_failure(key, "failure", scope_pond=src.get("name"), scope_major=src.get("major"), f=f,
-                                    title=f"Share {c['share']}'s copy of {c['source_key']} on Edge {c['edge']} failed",
+                                    title=f"Share {c['share']}'s copy of {c['source_key']}{where} failed",
                                     message=error)
             else:
                 self._alert_failure(key, "failure", scope_pond=c["app_name"], scope_major=c["app_major"], f=f,
