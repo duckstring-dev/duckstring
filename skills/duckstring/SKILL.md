@@ -109,6 +109,7 @@ Read [Ponds](references/concepts/ponds.md), [Ripples](references/concepts/ripple
 | A web app on the Catchment | [Building Apps](references/guides/building_apps.md) |
 | Data an App's users enter, and files | [Records and Media](references/guides/records_and_media.md) |
 | More than one App instance | [Scaling Apps](references/guides/scaling_apps.md) |
+| Apps served from machines you run, near their users | [Serving Apps from an Edge](references/guides/serving_apps_from_an_edge.md) |
 | A Catchment on a server | [Running on a Server](references/guides/running_on_a_server.md) |
 | A Catchment on a hosting platform | [Hosting on a Platform](references/guides/hosting_on_a_platform.md) |
 | A Catchment on Databricks | [Running on Databricks](references/guides/running_on_databricks.md) |
