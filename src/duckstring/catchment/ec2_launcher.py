@@ -40,7 +40,7 @@ from pathlib import Path
 
 from ..keys import split_pond_key, worker_module
 from .fargate_launcher import _tags
-from .vm_boot import spot_requested
+from .vm_boot import on_failure, retrying, spot_requested
 
 log = logging.getLogger("duckstring.ec2")
 
@@ -106,10 +106,10 @@ def _userdata(*, pond: str, major: int, version: str, source_path: str, catchmen
         "--root", _REMOTE_ROOT, "--source-path", source_path,
         f"--data-root={data_root or ''}",
     ]
-    lines = ["#!/bin/bash", "set -euxo pipefail", _CONSOLE_TEE, *_aws_env(region),
+    lines = ["#!/bin/bash", "set -euxo pipefail", _CONSOLE_TEE, on_failure(), *_aws_env(region),
              f"mkdir -p {_REMOTE_ROOT}", _UV_CACHE]
     if pip_spec:
-        lines.append(f"pip3 install --quiet {shlex.quote(pip_spec)}")
+        lines += retrying(f"pip3 install --quiet $refresh {shlex.quote(pip_spec)}", refresh="--no-cache-dir")
     lines.append(" ".join(shlex.quote(c) for c in cmd) + " && shutdown -h now")
     return "\n".join(lines) + "\n"
 
@@ -298,10 +298,10 @@ class Ec2Launcher:
                          or os.environ.get("DUCKSTRING_EC2_INSTANCE_TYPE") or "m6i.large")
         pip_spec = dc.get("pip_spec") if dc.get("pip_spec") is not None else self.pip_spec
         region = spec.get("region") or dc.get("region") or self.region
-        lines = ["#!/bin/bash", "set -euxo pipefail", _CONSOLE_TEE, *_aws_env(region),
+        lines = ["#!/bin/bash", "set -euxo pipefail", _CONSOLE_TEE, on_failure(), *_aws_env(region),
                  f"mkdir -p {_REMOTE_ROOT}", _UV_CACHE]
         if pip_spec:
-            lines.append(f"pip3 install --quiet {shlex.quote(pip_spec)}")
+            lines += retrying(f"pip3 install --quiet $refresh {shlex.quote(pip_spec)}", refresh="--no-cache-dir")
         lines.append(f"exec python3 -m {module_cmd}")
         kwargs = {
             "ImageId": ami, "InstanceType": instance_type, "MinCount": 1, "MaxCount": 1,

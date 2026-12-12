@@ -46,10 +46,8 @@ def catalog(request: Request, principal: auth.Principal = Depends(auth.get_princ
                     "ponds": [{"name": meta.get("name"), "served_major": meta.get("major"),
                                "majors": [meta.get("major")], "tables": tables}] if meta else [],
                     "connect": _connect(request)}
-        names = sorted({m["name"] for m in driver.meta.values()
-                        if not m.get("is_draw") and not m.get("is_spout")})
         ponds = []
-        for name in names:
+        for name in driver.catalog_names():
             majors = driver.deployed_majors(name)
             if not majors:
                 continue

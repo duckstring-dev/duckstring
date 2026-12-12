@@ -86,7 +86,7 @@ def test_a_duck_is_a_vm_on_the_operators_subnet_with_its_identity():
     assert os_profile["linuxConfiguration"]["disablePasswordAuthentication"] is True
     assert os_profile["linuxConfiguration"]["ssh"]["publicKeys"][0]["keyData"].startswith("ssh-rsa ")
     script = base64.b64decode(os_profile["customData"]).decode()
-    assert "uv pip install --python /opt/duckstring/bin/python 'duckstring[azure]==9.9'" in script
+    assert "uv pip install $refresh --python /opt/duckstring/bin/python 'duckstring[azure]==9.9'" in script
     assert "-m duckstring.duck --pond sales --major 1" in script and "--token=tok" in script
     assert script.rstrip().endswith("&& shutdown -h now") and props["diagnosticsProfile"]["bootDiagnostics"]["enabled"]
     assert la.is_running("sales@1")

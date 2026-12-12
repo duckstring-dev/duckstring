@@ -216,10 +216,12 @@ class DispatchingLauncher:
         return pl
 
     def stop_idle_pools(self) -> list[str]:
-        """Stop every Pool machine idle past its timeout (the Driver's tick). Returns the Pools stopped."""
+        """Stop every Pool machine idle past its timeout, and give up any whose agent never dialled back (the
+        Driver's tick). Returns the Pools stopped for idleness."""
         stopped = []
         for name, pl in list(self.pools.items()):
             try:
+                pl.check_boot()  # a machine whose agent never dialled back is given up first
                 if pl.stop_if_idle():
                     stopped.append(name)
             except Exception:  # noqa: BLE001 - a failed stop is retried on the next tick

@@ -134,6 +134,36 @@ def test_an_agent_on_a_stopped_machine_gets_no_work_and_isnt_heard():
     assert [j["kind"] for j in pl.take_jobs(None)] == []  # an agent sending no id is the current one
 
 
+def test_a_machine_whose_agent_never_dials_back_is_given_up_and_replaced():
+    """A Pool machine whose boot failed (a package install) stayed the Pool's machine: every Duck sent to it failed
+    as lost contact, it was never replaced, and it billed on (0.10.0rc2 on Compute Engine)."""
+    m = _Machine()
+    m.boot_grace_s = 100
+    m.console = lambda: "error: No solution found when resolving dependencies"
+    pl = PoolLauncher("heavy", m, idle_timeout_s=60)
+    pl.ensure("a@1", "1.0.0", "ponds/a")
+    assert not pl.check_boot(now=0)  # the new machine's agent is first seen booting
+    assert not pl.check_boot(now=99) and pl.is_running("a@1")
+    assert pl.check_boot(now=101)
+    assert not m.up and m.stops == 1 and not pl.is_running("a@1")  # deleted; its Duck counts as gone
+    reason = pl.launch_error("a@1")
+    assert "never dialled back" in reason and "No solution found" in reason  # the Pond fails with why
+    pl.ensure("a@1", "1.0.0", "ponds/a")  # the next run: a new machine, and only its own job
+    assert m.up and m.starts == 2 and [j["kind"] for j in pl.take_jobs(m.agent_id)] == ["ensure"]
+    assert pl.launch_error("a@1") is None  # heard from: the old reason no longer applies
+    assert not pl.check_boot(now=10**6)  # a machine whose agent dialled back is never given up
+
+
+def test_a_machine_whose_agent_dials_back_in_time_is_kept():
+    m = _Machine()
+    m.boot_grace_s = 100
+    pl = PoolLauncher("heavy", m, idle_timeout_s=60)
+    pl.ensure("a@1", "1.0.0", "ponds/a")
+    assert not pl.check_boot(now=0)
+    pl.take_jobs(m.agent_id)
+    assert not pl.check_boot(now=1000) and m.up and m.stops == 0
+
+
 def test_a_spawn_while_the_machine_stops_waits_and_starts_a_new_one():
     m = _Machine()
     pl = PoolLauncher("heavy", m, idle_timeout_s=60)

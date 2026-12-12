@@ -129,6 +129,18 @@ def test_query_csv_writes_file(runner, tmp_path, monkeypatch, catchment_root, li
     assert b"id" in out.read_bytes()
 
 
+def test_a_table_saved_to_a_file_holds_every_row(runner, tmp_path, monkeypatch, catchment_root, live_catchment):
+    """POND.TABLE --csv wrote the table's first 10 rows only, though files are written in full (0.10.0rc1)."""
+    _seed_n(catchment_root, "outlet", "big", 25)
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["query", "outlet.big", "--csv", "out.csv", "--path", "."])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "out.csv").read_text().strip().count("\n") == 25  # a header and every row
+    shown = runner.invoke(app, ["query", "outlet.big", "--limit", "20"])
+    assert shown.exit_code == 0, shown.output
+    assert "190" in shown.output and "200" not in shown.output  # rows 0 to 19 (v = 10 x id), not the 21st
+
+
 def test_query_csv_custom_path(runner, tmp_path, monkeypatch, catchment_root, live_catchment):
     _seed(catchment_root, "outlet", "daily")
     monkeypatch.chdir(tmp_path)

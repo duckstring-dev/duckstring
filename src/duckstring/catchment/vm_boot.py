@@ -16,6 +16,9 @@ log = logging.getLogger("duckstring.vm")
 REMOTE_ROOT = "/var/lib/duckstring"
 WATCH_POLL_S = 20.0
 WATCH_FOR_S = 6 * 3600.0  # how long a released VM is watched for its Duck to exit
+INSTALL_ATTEMPTS = 5
+INSTALL_WAIT_S = 30
+FAILED_BOOT_OFF_S = 900  # a machine whose boot failed powers off this long after, its console readable meanwhile
 
 
 def vm_name(stem: str) -> str:
@@ -35,6 +38,28 @@ def spot_requested(dc: dict | None, default) -> bool:
     return str(value or "").strip().lower() in ("true", "1", "yes", "on", "enabled")
 
 
+def on_failure() -> str:
+    """The boot script's line that powers the machine off a while after any boot step fails. The Catchment
+    usually deletes such a machine first (a Pool machine whose agent never dials back, a Duck that never does), so
+    this is for a machine left with no Catchment to delete it: before, it ran on with nothing on it, billing."""
+    return f"trap 'sleep {FAILED_BOOT_OFF_S}; shutdown -h now' ERR"
+
+
+def retrying(command: str, refresh: str = "") -> list[str]:
+    """Boot script lines running ``command`` up to :data:`INSTALL_ATTEMPTS` times, :data:`INSTALL_WAIT_S` apart.
+    ``$refresh`` in the command is empty on the first attempt and ``refresh`` after a failure (a flag that skips
+    the installer's index cache): a version published minutes ago can be missing from the package index for a
+    while, which failed the 0.10.0rc2 smoke test's first Pool machine. The last failure fails the boot."""
+    return [
+        "refresh=",
+        f"for attempt in $(seq {INSTALL_ATTEMPTS}); do",
+        f"  {command} && break",
+        f'  if [ "$attempt" = {INSTALL_ATTEMPTS} ]; then false; fi',
+        f"  refresh={refresh}; sleep {INSTALL_WAIT_S}",
+        "done",
+    ]
+
+
 def default_pip_spec(extra: str) -> str:
     from .. import __version__
 
@@ -43,19 +68,22 @@ def default_pip_spec(extra: str) -> str:
 
 def boot_script(args: list[str], pip_spec: str) -> str:
     """The startup script: install Duckstring into its own environment with uv (Ubuntu's system Python refuses
-    ``pip install``), run the module, and power off when it exits cleanly. Output goes to the serial console,
-    which each cloud keeps for ``diagnose``."""
+    ``pip install``), run the module, and power off when it exits cleanly. Installs are retried, and a failed
+    boot powers off later (:func:`retrying`, :func:`on_failure`). Output goes to the serial console, which each
+    cloud keeps for ``diagnose``."""
     run = " ".join(shlex.quote(a) for a in ["/opt/duckstring/bin/python", "-m", *args])
     lines = [
         "#!/bin/bash",
         "set -euxo pipefail",
         "exec > >(tee -a /dev/console /var/log/duckstring-boot.log) 2>&1",
+        on_failure(),
         f"mkdir -p {REMOTE_ROOT}",
         f"export HOME=/root UV_CACHE_DIR={REMOTE_ROOT}/uv-cache",
-        "curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh",
-        "uv venv /opt/duckstring --python 3.12",
+        *retrying("curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh"),
+        "uv venv --allow-existing /opt/duckstring --python 3.12",
         # Several specs, space-separated, install together (a wheel and a pre-release dependency's wheel).
-        "uv pip install --python /opt/duckstring/bin/python " + " ".join(shlex.quote(p) for p in pip_spec.split()),
+        *retrying("uv pip install $refresh --python /opt/duckstring/bin/python "
+                  + " ".join(shlex.quote(p) for p in pip_spec.split()), refresh="--refresh"),
         f"{run} && shutdown -h now",
     ]
     return "\n".join(lines) + "\n"

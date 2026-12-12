@@ -112,7 +112,8 @@ def query(
     catchment: Optional[str] = _CATCHMENT,
     major: Optional[int] = _MAJOR,
     version: Optional[str] = _VERSION,
-    limit: int = typer.Option(1000, "--limit", "-n", help="Rows to print at most (files are written in full)."),
+    limit: Optional[int] = typer.Option(None, "--limit", "-n", help="Rows to print at most (default 1000, or 10 for "
+                                                                    "POND.TABLE). Files are written in full."),
     csv_out: Optional[str] = typer.Option(None, "--csv", metavar="FILENAME", help="Write the result as CSV."),
     json_out: Optional[str] = typer.Option(None, "--json", metavar="FILENAME", help="Write the result as JSON."),
     parquet_out: Optional[str] = typer.Option(None, "--parquet", metavar="FILENAME", help="Write the result as Parquet."),
@@ -129,7 +130,8 @@ def query(
 
     SQL runs across the catalog, where each Pond is a schema: `reports` for its served major, `reports_v2` for a
     given one. With --pond, it runs against that Pond's tables by bare name. A table, POND.TABLE, shows its
-    first 10 rows. --at reads one Pond's tables as they stood at a freshness, and --since the change from then.
+    first 10 rows (--limit for more), or saves all of them. --at reads one Pond's tables as they stood at a
+    freshness, and --since the change from then.
     """
     from . import _http
 
@@ -158,6 +160,8 @@ def query(
         payload: dict = {"pond": name, **_http.pond_params(major, version)}
         if table_ref:
             payload["ripple"] = table_ref[1]
+            if fmt or limit is not None:
+                payload["limit"] = 0 if fmt else limit
         else:
             payload["sql"] = sql
         if fmt:
@@ -173,13 +177,13 @@ def query(
         if not fmt:
             rows = resp.json() or []
             cols = list(rows[0].keys()) if rows else []
-            _print_rows(cols, [list(r.values()) for r in rows[:limit]])
+            _print_rows(cols, [list(r.values()) for r in rows[:1000 if limit is None else limit]])
             return
     elif at:
         typer.echo("Error: --at reads one Pond: give --pond, or a table as POND.TABLE.", err=True)
         raise typer.Exit(1)
     else:
-        body = {"sql": sql, "limit": 0 if fmt else limit}
+        body = {"sql": sql, "limit": 0 if fmt else 1000 if limit is None else limit}
         if fmt:
             body["format"] = fmt
         resp = _http.post(f"{url}/api/serve/query", auth=cfg, json=body)

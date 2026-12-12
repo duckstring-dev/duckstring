@@ -392,6 +392,27 @@ def test_query_csv_format(catchment_client):
     assert b"val" in r.content
 
 
+def test_a_table_shown_is_cut_at_its_limit_but_written_in_full(catchment_client):
+    """A table shown (no SQL) was always cut at 10 rows, a file written from it too (0.10.0rc1 smoke test)."""
+    import duckdb
+
+    data_dir = catchment_client.app.state.root / "ponds" / "outlet" / "m1" / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    con = duckdb.connect()
+    con.execute(f"COPY (SELECT range AS id FROM range(25)) TO '{data_dir / 'big.parquet'}' (FORMAT PARQUET)")
+    con.close()
+
+    def ask(**extra):
+        r = catchment_client.post("/api/query", json={"pond": "outlet", "ripple": "big", **extra})
+        assert r.status_code == 200, r.text
+        return r
+
+    assert len(ask().json()) == 10  # shown: the first 10 rows by default
+    assert len(ask(limit=20).json()) == 20
+    assert len(ask(limit=0).json()) == 25
+    assert ask(limit=0, format="csv").content.decode().strip().count("\n") == 25  # a header and every row
+
+
 def test_query_parquet_format(catchment_client):
     _seed(catchment_client, "outlet", "daily")
     r = catchment_client.post("/api/query", json={"pond": "outlet", "ripple": "daily", "format": "parquet"})

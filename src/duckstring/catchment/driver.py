@@ -426,6 +426,7 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
         # The data-plane root (object store / Volume / path); None = under the state root. Threaded into
         # every ``pond_data_dir`` lookup the Catchment makes for sidecar reads / table listing / egress.
         self.data_root = data_root
+        self._drawn_tables: dict[str, tuple] = {}  # a Draw's landed tables, by line: (landed freshness, tables)
         self.base_url = base_url
         self.launcher = launcher
         self.lock = getattr(db, "lock", None) or threading.RLock()  # the connection's (see db.Connection)
@@ -2170,6 +2171,35 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
             'SELECT DISTINCT "table" FROM pond_version_schema WHERE pond_version_id = ?',
             (pond_version_id,))}
 
+    def catalog_names(self) -> list[str]:
+        """The Ponds the serving catalog presents: every line with data of its own here, Draws included (drawn data
+        is read like any Pond's: before, catalog SQL on a consumer Catchment couldn't see it); not Spouts, nor the
+        copies Edges and Shares get (their data is elsewhere)."""
+        return sorted({m["name"] for m in self.meta.values() if not m.get("is_spout") and not m.get("is_copy")})
+
+    def line_tables(self, pond_key: str) -> set[str]:
+        """The tables a line publishes: the schema its versions' Runs recorded, or for a Draw, which records none,
+        the tables its landing holds (listed once per landed freshness)."""
+        m = self.meta[pond_key]
+        tables = self._output_tables(self._pond_ids(pond_key)[1])
+        if tables or not m.get("is_draw"):
+            return tables
+        landed = self.published_f(m["name"], m["major"])
+        cached = self._drawn_tables.get(pond_key)
+        if cached is not None and cached[0] == landed:
+            return set(cached[1])
+        from ..dataplane import get_data_plane
+        from .registry import resolve_data_dir
+
+        try:
+            data_dir = resolve_data_dir(Path(self.root), m["name"], m["major"], self.data_root, expected_f=landed)
+            found = set(get_data_plane().list_tables(data_dir))
+        except Exception:  # noqa: BLE001 - nothing landed yet, or the landing unreachable: no tables to present
+            _log.debug("%s: could not list its landed tables", pond_key, exc_info=True)
+            found = set()
+        self._drawn_tables[pond_key] = (landed, frozenset(found))
+        return found
+
     def serve_detail(self, pond_key: str) -> list[dict]:
         """Per output table: its effective exposure + source (declared/override/hidden) — the Catalog
         table list. Effective = override ?? (table ∈ declared serviceable)."""
@@ -2178,7 +2208,7 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
             "SELECT table_name FROM pond_version_serve WHERE pond_version_id = ?", (pv_id,))}
         overrides = {r[0]: bool(r[1]) for r in self.db.execute(
             "SELECT table_name, exposed FROM pond_serve_override WHERE pond_id = ?", (pond_id,))}
-        tables = self._output_tables(pv_id) | set(overrides)
+        tables = self.line_tables(pond_key) | set(overrides)
         out = []
         for t in sorted(tables):
             if t in overrides:
@@ -2208,6 +2238,9 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
                     (pond_id, table, int(exposed)))
             self.db.commit()
             self.state_version += 1
+            # The serving connections are cached on data_version: before, a hidden table stayed readable (and an
+            # exposed one unreadable) to read users until the line next published.
+            self.data_version += 1
 
     def served_major(self, name: str) -> int | None:
         row = first_row(self.db.execute(

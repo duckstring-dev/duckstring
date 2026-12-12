@@ -165,11 +165,9 @@ def _prune_cache(root: Path, keep: set[str]) -> None:
 
 
 def _served_ponds(driver) -> list[tuple[str, int, list[int]]]:
-    """(name, served_major, deployed_majors) for every non-spout/non-draw pond."""
-    names = sorted({m["name"] for m in driver.meta.values()
-                    if not m.get("is_draw") and not m.get("is_spout")})
+    """(name, served_major, deployed_majors) for every Pond in the catalog (``Driver.catalog_names``)."""
     out = []
-    for name in names:
+    for name in driver.catalog_names():
         majors = driver.deployed_majors(name)
         if majors:
             out.append((name, driver.served_major(name) or majors[0], majors))
@@ -215,11 +213,10 @@ def build_serving_con(driver, *, sandboxed: bool, tap=None, merges: list | None 
     for name, served, majors in lines:
         for major in majors:
             key = pond_key(name, major)
-            pv_id = driver._pond_ids(key)[1]
             if tap is not None:
                 tables = driver.tap_tables(tap)
             else:
-                tables = driver.serviceable(key) if sandboxed else driver._output_tables(pv_id)
+                tables = driver.serviceable(key) if sandboxed else driver.line_tables(key)
             if not tables:
                 continue
             data_dir = resolve_data_dir(root, name, major, driver.data_root,

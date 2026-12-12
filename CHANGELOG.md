@@ -95,6 +95,19 @@ through a busy app a Refresh back to the Inlets, so it's now a choice. Existing 
 - Migrations `044` to `047` add Edges, Edge compute, Pond secrets and Shares. They apply on start, and a 0.9.0
   Catchment upgrades in place.
 
+### Fixes
+
+- A pool machine whose agent doesn't dial back within a few minutes of starting (its boot failed: a package
+  install, say) is deleted, and its Ponds fail with that reason and the machine's console output; the next Run
+  starts a new machine. Before, it stayed the pool's machine, every Duck sent to it failed as lost contact, and it
+  kept running. VM boots retry their package installs, and a machine whose boot fails powers off after 15 minutes.
+- The serving catalog includes drawn Ponds (a Duct's or a Share's), so catalog SQL on the Catchment that draws them
+  can read them. Full keys see every drawn table; a read key sees one once it's exposed with `data expose`.
+- Exposing or hiding a table with `data expose` takes effect at once. Before, a hidden table stayed readable with
+  read keys until its Pond next published.
+- `duckstring query POND.TABLE` with `--csv`, `--json` or `--parquet` writes every row; it wrote the first 10.
+  `--limit` now applies to a table shown, which still shows 10 rows by default.
+
 ## 0.9.0 — 2026-11-26
 
 Records and Media, the data Apps keep, and fixes from two showcase pipelines run unattended on 0.8.0: Melbourne's
