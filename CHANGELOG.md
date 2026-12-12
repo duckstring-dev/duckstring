@@ -2,7 +2,7 @@
 
 Notable changes per release. Versions before 0.5.0 are recorded in the git history and the `v*` tags.
 
-## 0.10.0 (unreleased)
+## 0.10.0 — 2026-12-12
 
 Edges: Apps served away from the Catchment, near the people using them, from files the Catchment publishes. Also
 Shares, for data offered to Catchments you don't run, and a Catchment that does less itself, so it fits a small
