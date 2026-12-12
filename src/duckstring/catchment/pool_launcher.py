@@ -28,10 +28,20 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 _PROBE_INTERVAL_S = 30.0
+
+
+def _new_agent_id() -> str:
+    """The id a new Pool machine's agent sends with its polls and events: an agent on a machine the launcher has
+    since stopped or replaced (a VM takes a while to go) is told to shut down and not heard, instead of taking
+    the jobs meant for the new machine (found by the 0.10.0rc1 smoke test on Compute Engine)."""
+    import uuid
+
+    return uuid.uuid4().hex
 DEFAULT_IDLE_TIMEOUT_S = 300  # a Pool machine stops this long after its last Duck went (plans: lean-catchment part 1)
 
 
 class _RemoteMachine:
+    agent_id: str | None = None
     """Liveness for a remote Pool machine — shared by the Fargate and EC2 backends.
 
     A machine RECORD is not proof the machine exists. An instance/task can vanish underneath the
@@ -90,11 +100,13 @@ class LocalPoolMachine:
         self.data_root = data_root
         self.persist_root = persist_root
         self._proc: subprocess.Popen | None = None
+        self.agent_id: str | None = None
 
     def start(self) -> None:
         if self.is_up():
             return
         self.root.mkdir(parents=True, exist_ok=True)
+        self.agent_id = _new_agent_id()
         self._proc = subprocess.Popen([
             sys.executable, "-m", "duckstring.duck.pool_agent",
             "--pool", self.pool,
@@ -103,6 +115,7 @@ class LocalPoolMachine:
             "--root", str(self.root),
             f"--data-root={self.data_root or ''}",
             f"--persist-root={self.persist_root or ''}",
+            f"--machine-id={self.agent_id}",
         ])
 
     def is_up(self) -> bool:
@@ -119,6 +132,7 @@ class LocalPoolMachine:
             except Exception:
                 self._proc.kill()
         self._proc = None
+        self.agent_id = None
 
     def error(self) -> str | None:
         return None
@@ -151,6 +165,7 @@ class FargatePoolMachine(_RemoteMachine):
             "--root", _REMOTE_ROOT,
             f"--data-root={self.fl.data_root or ''}",
             f"--persist-root={self.fl.data_root or ''}",  # a Pool Duck persists to the data root
+            f"--machine-id={self.agent_id}",
         ]
 
     def _record(self) -> str | None:
@@ -158,6 +173,7 @@ class FargatePoolMachine(_RemoteMachine):
 
     def _forget(self) -> None:
         self._task_arn = None
+        self.agent_id = None
 
     def _probe(self) -> bool:
         cluster = (self.spec.get("deploy_config") or {}).get("cluster") or self.fl.cluster
@@ -170,6 +186,7 @@ class FargatePoolMachine(_RemoteMachine):
     def start(self) -> None:
         if self.check():
             return
+        self.agent_id = _new_agent_id()
         command = self._agent_command()
         if command is None:
             self._error = "fargate pool: waiting for a reachable Catchment URL (dial-back)"
@@ -230,12 +247,13 @@ class FargatePoolMachine(_RemoteMachine):
         except Exception:
             log.exception("fargate: failed to stop the pool machine for '%s'", self.pool)
         self._task_arn = None
+        self.agent_id = None
 
     def error(self) -> str | None:
         return self._error
 
 
-def _agent_args(pool: str, launcher) -> list[str]:
+def _agent_args(pool: str, launcher, agent_id: str | None = None) -> list[str]:
     from ..duck.id_token import audience_args
     from .vm_boot import REMOTE_ROOT
 
@@ -246,6 +264,7 @@ def _agent_args(pool: str, launcher) -> list[str]:
         f"--data-root={launcher.data_root or ''}",
         f"--persist-root={launcher.data_root or ''}",  # a Pool Duck persists to the data root
         *audience_args(),
+        *([f"--machine-id={agent_id}"] if agent_id else []),
     ]
 
 
@@ -267,6 +286,7 @@ class ExecutionPoolMachine(_RemoteMachine):
 
     def _forget(self) -> None:
         self._execution = None
+        self.agent_id = None
 
     def _probe(self) -> bool:
         return self.cl.execution_live(self._execution)
@@ -279,8 +299,10 @@ class ExecutionPoolMachine(_RemoteMachine):
             self._error = f"{self.cl.name} pool: waiting for a reachable Catchment URL (dial-back)"
             return
         dc = self.spec.get("deploy_config") or {}
+        self.agent_id = _new_agent_id()
         try:
-            self._execution = self.cl.start_execution(dc, _agent_args(self.pool, self.cl), *self.cl.size(self.spec, dc))
+            self._execution = self.cl.start_execution(dc, _agent_args(self.pool, self.cl, self.agent_id),
+                                                      *self.cl.size(self.spec, dc))
             self._error = None
             log.info("%s: started pool machine %s for pool '%s'", self.cl.name, self._execution[-1], self.pool)
         except Exception as exc:
@@ -298,6 +320,7 @@ class ExecutionPoolMachine(_RemoteMachine):
         except Exception:
             log.exception("%s: failed to stop the pool machine for '%s'", self.cl.name, self.pool)
         self._execution = None
+        self.agent_id = None
 
     def error(self) -> str | None:
         return self._error
@@ -323,6 +346,7 @@ class VmPoolMachine(_RemoteMachine):
         """The machine is gone: judge whether it was preempted while the provider still holds it (an Azure eviction
         is read from the VM), then delete it, since a stopped VM still bills (its disk, on Compute Engine)."""
         lost, self._vm = self._vm, None
+        self.agent_id = None
         self._lost_preempted = False
         if lost is None:
             return
@@ -349,10 +373,11 @@ class VmPoolMachine(_RemoteMachine):
             self.vl.dialback.request()
             self._error = f"{self.vl.name} pool: waiting for a reachable Catchment URL (dial-back)"
             return
+        self.agent_id = _new_agent_id()
         try:
             self._vm = self.vl.start_vm(vm_name(f"pool-{self.pool}"), self.spec.get("deploy_config") or {},
                                         self.spec.get("instance_type") or self.vl.default_size,
-                                        _agent_args(self.pool, self.vl), role="pool-agent")
+                                        _agent_args(self.pool, self.vl, self.agent_id), role="pool-agent")
             self._lost_preempted = False
             self._error = None
             log.info("%s: creating pool machine %s for pool '%s'", self.vl.name, self._vm[-1], self.pool)
@@ -385,6 +410,7 @@ class VmPoolMachine(_RemoteMachine):
         except Exception:
             log.exception("%s: failed to delete the pool machine for '%s'", self.vl.name, self.pool)
         self._vm = None
+        self.agent_id = None
 
     def error(self) -> str | None:
         return self._error
@@ -407,6 +433,7 @@ class Ec2PoolMachine(_RemoteMachine):
 
     def _forget(self) -> None:
         self._lost_id, self._instance_id = self._instance_id, None
+        self.agent_id = None
 
     def _probe(self) -> bool:
         try:
@@ -434,10 +461,12 @@ class Ec2PoolMachine(_RemoteMachine):
         # timed out as a silent Duck. The Fargate pool machine above already uses _REMOTE_ROOT.
         from .ec2_launcher import _REMOTE_ROOT as _EC2_ROOT
 
+        self.agent_id = _new_agent_id()
         agent_args = (
             f"--pool {self.pool} --catchment {self.el.remote_base_url} "
             f"--token={self.el.token} --root {_EC2_ROOT} "
-            f"--data-root={self.el.data_root or ''} --persist-root={self.el.data_root or ''}"
+            f"--data-root={self.el.data_root or ''} --persist-root={self.el.data_root or ''} "
+            f"--machine-id={self.agent_id}"
         )
         try:
             self._instance_id = self.el.start_pool_instance(
@@ -470,6 +499,7 @@ class Ec2PoolMachine(_RemoteMachine):
         except Exception:
             log.exception("ec2: failed to stop the pool machine for '%s'", self.pool)
         self._instance_id = None
+        self.agent_id = None
 
     def error(self) -> str | None:
         return self._error
@@ -494,6 +524,7 @@ class PoolLauncher:
         self._jobs: list[dict] = []
         self._state: dict[str, str] = {}  # pond_key -> pending | running | exited
         self._busy_at = time.monotonic()  # the last moment a Duck ran on it or a job waited for it
+        self._stopping = False  # an idle stop is under way: jobs wait for it, then start a new machine
 
     def _busy(self) -> bool:
         """Caller holds the lock."""
@@ -509,8 +540,15 @@ class PoolLauncher:
             if not self.idle_timeout_s or now - self._busy_at < self.idle_timeout_s or not self.machine.is_up():
                 return False
             self._state.clear()
+            self._stopping = True
         log.info("pool '%s': idle for %ss, stopping its machine", self.pool, int(now - self._busy_at))
-        self.machine.stop()
+        try:
+            self.machine.stop()
+        finally:
+            with self._lock:
+                self._stopping = False
+                if self._jobs:  # a spawn came while it stopped: a new machine for it
+                    self.machine.start()
         return True
 
     # ── the launcher seam ─────────────────────────────────────────────────────
@@ -521,7 +559,8 @@ class PoolLauncher:
         with self._lock:
             if self._state.get(pond_key) in ("pending", "running"):
                 return
-            self.machine.start()
+            if not self._stopping:  # else the stop starts a new machine once the old one is going
+                self.machine.start()
             name, major = split_pond_key(pond_key)
             # The Pond's Flock settings travel on each begin_run job (flock.job_settings), not here.
             self._jobs.append({"kind": "ensure", "pond": name, "major": major,
@@ -578,16 +617,25 @@ class PoolLauncher:
 
     # ── the agent protocol (drained by routes/pool.py) ────────────────────────
 
-    def take_jobs(self) -> list[dict]:
+    def _stale(self, agent_id: str | None) -> bool:
+        """An agent on a machine this launcher has since stopped or replaced (``None``: an agent that sends no id,
+        taken as the current one)."""
+        return agent_id is not None and agent_id != getattr(self.machine, "agent_id", None)
+
+    def take_jobs(self, agent_id: str | None = None) -> list[dict]:
         with self._lock:
+            if self._stale(agent_id):
+                return [{"kind": "shutdown"}]
+            if self._stopping:
+                return []
             jobs, self._jobs = self._jobs, []
             if jobs:
                 self._busy_at = time.monotonic()
             return jobs
 
-    def on_event(self, payload: dict) -> None:
+    def on_event(self, payload: dict, agent_id: str | None = None) -> None:
         kind = payload.get("kind")
-        if kind not in ("duck_started", "duck_exit"):
+        if kind not in ("duck_started", "duck_exit") or self._stale(agent_id):
             return
         key = f"{payload.get('pond')}@{payload.get('major')}"
         with self._lock:
