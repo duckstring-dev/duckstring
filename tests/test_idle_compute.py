@@ -51,10 +51,13 @@ def test_a_recurring_refresh_no_longer_keeps_a_duck_running(tmp_path):
 class _Machine:
     def __init__(self):
         self.up, self.starts, self.stops = False, 0, 0
+        self.agent_id = None
+        self.during_stop = None  # called inside stop(), as a request arriving while a VM is being deleted
 
     def start(self):
         if not self.up:
             self.up, self.starts = True, self.starts + 1
+            self.agent_id = f"agent-{self.starts}"
 
     def is_up(self):
         return self.up
@@ -63,7 +66,9 @@ class _Machine:
         return self.up
 
     def stop(self):
-        self.up, self.stops = False, self.stops + 1
+        if self.during_stop:
+            self.during_stop()
+        self.up, self.stops, self.agent_id = False, self.stops + 1, None
 
     def error(self):
         return None
@@ -107,3 +112,44 @@ def test_the_dispatcher_stops_idle_pools_with_the_pools_timeout(tmp_path):
     m.start()
     dl.pools["heavy"]._busy_at -= 1
     assert dl.stop_idle_pools() == ["heavy"] and not m.up
+
+
+def test_an_agent_on_a_stopped_machine_gets_no_work_and_isnt_heard():
+    """A deleted VM's agent lives on for a while. When the next Run started a new machine, the old agent took its
+    jobs, its Ducks died with it, and the launcher went on thinking them running (0.10.0rc1 on Compute Engine)."""
+    m = _Machine()
+    pl = PoolLauncher("heavy", m, idle_timeout_s=60)
+    pl.ensure("a@1", "1.0.0", "ponds/a")
+    old = m.agent_id
+    pl.take_jobs(old)
+    pl.on_event({"kind": "duck_started", "pond": "a", "major": 1}, old)
+    pl.on_event({"kind": "duck_exit", "pond": "a", "major": 1}, old)
+    assert pl.stop_if_idle(now=pl._busy_at + 61) and not m.up
+    pl.ensure("a@1", "1.0.0", "ponds/a")  # the next Run: a new machine
+    assert m.up and m.agent_id != old
+    assert pl.take_jobs(old) == [{"kind": "shutdown"}]  # the old agent, still up while its VM goes
+    pl.on_event({"kind": "duck_started", "pond": "a", "major": 1}, old)
+    assert pl._state["a@1"] == "pending"  # not taken as running
+    assert [j["kind"] for j in pl.take_jobs(m.agent_id)] == ["ensure"]  # the new machine's agent gets the work
+    assert [j["kind"] for j in pl.take_jobs(None)] == []  # an agent sending no id is the current one
+
+
+def test_a_spawn_while_the_machine_stops_waits_and_starts_a_new_one():
+    m = _Machine()
+    pl = PoolLauncher("heavy", m, idle_timeout_s=60)
+    pl.ensure("a@1", "1.0.0", "ponds/a")
+    old = m.agent_id
+    pl.take_jobs(old)
+    pl.on_event({"kind": "duck_started", "pond": "a", "major": 1}, old)
+    pl.on_event({"kind": "duck_exit", "pond": "a", "major": 1}, old)
+    seen = {}
+
+    def arrives():
+        pl.ensure("b@1", "1.0.0", "ponds/b")
+        seen["starts"], seen["jobs"] = m.starts, pl.take_jobs(old)
+
+    m.during_stop = arrives
+    assert pl.stop_if_idle(now=pl._busy_at + 61)
+    assert seen == {"starts": 1, "jobs": []}  # neither a start nor the job for the machine being stopped
+    assert m.up and m.starts == 2 and m.agent_id != old
+    assert [j["pond"] for j in pl.take_jobs(m.agent_id)] == ["b"]

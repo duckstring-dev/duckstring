@@ -34,8 +34,11 @@ import httpx
 class PoolAgent:
     def __init__(self, pool: str, catchment: str, token: str, root: Path,
                  data_root: str | None = None, persist_root: str | None = None,
-                 poll_interval: float = 0.2, audience: str | None = None):
+                 poll_interval: float = 0.2, audience: str | None = None, machine_id: str | None = None):
         self.pool = pool
+        # Sent with every poll and event: once the Catchment has stopped or replaced this machine, it answers
+        # with a shutdown and ignores what this agent reports.
+        self._params = {"machine": machine_id} if machine_id else None
         self.base = catchment.rstrip("/")
         self.token = token
         self.root = root
@@ -53,7 +56,7 @@ class PoolAgent:
 
     def _poll_jobs(self) -> list[dict]:
         try:
-            r = self._client.get(f"{self.base}/api/pool/{self.pool}/jobs")
+            r = self._client.get(f"{self.base}/api/pool/{self.pool}/jobs", params=self._params)
             r.raise_for_status()
             return r.json().get("jobs", [])
         except Exception:
@@ -61,7 +64,7 @@ class PoolAgent:
 
     def _post_event(self, payload: dict) -> None:
         try:
-            self._client.post(f"{self.base}/api/pool/{self.pool}/events", json=payload)
+            self._client.post(f"{self.base}/api/pool/{self.pool}/events", json=payload, params=self._params)
         except Exception:
             pass  # process events are advisory (liveness rides the children's own channels)
 
@@ -163,6 +166,7 @@ def main() -> None:
     ap.add_argument("--data-root", default="")
     ap.add_argument("--persist-root", default="")
     ap.add_argument("--audience", default="")
+    ap.add_argument("--machine-id", default="")
     args = ap.parse_args()
     # The launcher stops the agent with SIGTERM. Python's default handling exits without running
     # `finally`, which would leave every child Duck running with nothing supervising it; exit normally.
@@ -170,7 +174,7 @@ def main() -> None:
     PoolAgent(
         args.pool, args.catchment, args.token, Path(args.root),
         data_root=args.data_root or None, persist_root=args.persist_root or None,
-        audience=args.audience or None,
+        audience=args.audience or None, machine_id=args.machine_id or None,
     ).serve()
 
 

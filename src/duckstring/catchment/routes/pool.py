@@ -5,6 +5,9 @@
 ``POST /api/pool/{name}/events`` — the agent reports child-process events (``duck_started`` /
 ``duck_exit`` / ``agent_up`` / ``agent_down``).
 
+Both take ``?machine=``, the id the launcher gave the agent's machine: an agent on a machine since stopped or
+replaced gets only ``shutdown`` and isn't heard.
+
 Agent-initiated (dial-back), symmetric with the Duck channel — the same shape works for a local
 subprocess agent and a remote machine, and needs no inbound networking to a Fargate task. Authenticated
 with the same internal Duck token (the agent is infrastructure, not a user surface)."""
@@ -25,14 +28,14 @@ def _pool_launcher(request: Request, name: str):
 
 
 @router.get("/pool/{name}/jobs", dependencies=[auth.duck])
-def pool_jobs(name: str, request: Request):
+def pool_jobs(name: str, request: Request, machine: str | None = None):
     pl = _pool_launcher(request, name)
-    return {"jobs": pl.take_jobs() if pl is not None else []}
+    return {"jobs": pl.take_jobs(machine) if pl is not None else []}
 
 
 @router.post("/pool/{name}/events", dependencies=[auth.duck])
-async def pool_events(name: str, request: Request):
+async def pool_events(name: str, request: Request, machine: str | None = None):
     pl = _pool_launcher(request, name)
     if pl is not None:
-        pl.on_event(await request.json())
+        pl.on_event(await request.json(), machine)
     return {"ok": True}
