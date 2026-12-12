@@ -1340,12 +1340,13 @@ class AppSupervisor:
         running. Adopt it as a ready instance when it runs the deploy its App now selects (its tunnel session, or
         ``None`` to refuse it, which tells the agent to stop)."""
         self.loop = asyncio.get_running_loop()
-        orphan = self._orphans.pop(iid, None)
-        if orphan is None:
+        orphan = self._orphans.get(iid)
+        if orphan is None or orphan.get("adopting"):
             return None
         key = f"{name}@{major}"
         view = self.driver.app_view(key)
         if view is None or view["version_id"] != orphan["version_id"] or view["is_killed"]:
+            self._orphans.pop(iid, None)
             self._close_orphan(iid, "redeploy" if view is not None else "removed")
             return None
         inst = Instance(key=key, id=iid, version_id=view["version_id"], deployed_at=view["deployed_at"],
@@ -1353,10 +1354,16 @@ class AppSupervisor:
                         reserve_key=f"{key}#remote{iid}", where="remote", launch_key=instance_key(name, major, iid),
                         ready=True, remote_ready=True, adopted=True, ready_event=asyncio.Event())
         inst.ready_event.set()
-        session = await self.tunnels.create(iid, lambda message: self._remote_control(inst, message))
-        inst.session, inst.port = session, session.port
-        with self._mu:
-            self._instances.setdefault(key, []).append(inst)
+        # The orphan stays expected until the instance is listed: while the tunnel opens, a request or the warm
+        # floor would otherwise find neither and start another (seen in CI, 2026-12-12).
+        orphan["adopting"] = True
+        try:
+            session = await self.tunnels.create(iid, lambda message: self._remote_control(inst, message))
+            inst.session, inst.port = session, session.port
+            with self._mu:
+                self._instances.setdefault(key, []).append(inst)
+        finally:
+            self._orphans.pop(iid, None)
         log.info("adopted %s instance %s, left running by the previous Catchment process", key, iid)
         return session
 
@@ -1389,7 +1396,7 @@ class AppSupervisor:
         """Instances elsewhere whose agents never dialled in again: recorded as shut down."""
         now = time.monotonic()
         for iid, orphan in list(self._orphans.items()):
-            if now - orphan["since"] > REMOTE_SILENCE_S * 2:
+            if now - orphan["since"] > REMOTE_SILENCE_S * 2 and not orphan.get("adopting"):
                 self._orphans.pop(iid, None)
                 self._close_orphan(iid, "shutdown")
 

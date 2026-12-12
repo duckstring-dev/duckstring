@@ -80,7 +80,7 @@ def test_a_pool_machine_stops_after_its_idle_timeout_and_starts_again():
     pl.on_event({"kind": "duck_exit", "pond": "a", "major": 1})
     t = pl._busy_at
     assert not pl.stop_if_idle(now=t + 59)
-    assert pl.stop_if_idle(now=t + 60) and m.stops == 1 and not m.up
+    assert pl.stop_if_idle(now=t + 60.5) and m.stops == 1 and not m.up  # not t + 60: (t + 60) - t can be 59.999...
     assert not pl.stop_if_idle(now=t + 120)  # already stopped
     pl.ensure("a@1", "1.0.0", "ponds/a")  # the next spawn starts it again
     assert m.up and m.starts == 2
