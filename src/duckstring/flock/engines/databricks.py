@@ -126,7 +126,14 @@ def _rewrite(tree, exp):
             fn = "round" if src.startswith("DECIMAL") or src == "BIGDECIMAL" else "bround"
             return parse(f"CAST({fn}({x}) AS {node.to.sql('duckdb')})")
         if isinstance(node, exp.DayOfWeek):
-            return parse(f"(dayofweek({node.this.sql('duckdb')}) - 1)")
+            # The engine's own function (Sunday 1) written as it is: from 30.40, sqlglot adjusts DuckDB's
+            # dayofweek itself, so leaving the DuckDB function to it subtracted the 1 twice.
+            arg = parse(node.this.sql("duckdb"))
+            call = exp.Anonymous(this="DAYOFWEEK", expressions=[arg])
+            out = exp.Paren(this=exp.Sub(this=call, expression=exp.Literal.number(1)))
+            for n in out.walk():
+                n.set("_duckstring", True)
+            return out
         return node
 
     return tree.transform(fix)
