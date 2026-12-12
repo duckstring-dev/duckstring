@@ -51,8 +51,9 @@ def edge_add(
     url: Optional[str] = typer.Option(None, "--url", help="Where the Edge serves Apps, such as https://apps.example.com. "
                                                           "The Catchment redirects an App's visitors there."),
     compute: Optional[str] = typer.Option(None, "--compute", help="The Edge runs Apps' instances: the https:// endpoint "
-                                                                  "the Catchment sends it their state at. One Edge at "
-                                                                  "most has compute."),
+                                                                  "the Catchment sends it their state at, or "
+                                                                  "'external' when you start them with python -m "
+                                                                  "duckstring.edge.boot. One Edge at most has compute."),
     token: Optional[str] = typer.Option(None, "--token", help="The token the Edge and the Catchment use with each "
                                                               "other, as a ${secret:NAME} or ${env:NAME} reference. "
                                                               "Needed with --compute."),

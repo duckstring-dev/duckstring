@@ -446,6 +446,18 @@ Apps' instances itself; the Catchment runs none.
   The boot writes `DUCKSTRING_RECORDS_CA` to `runtime/records-ca.pem` as `sslrootcert`. Media credentials are the
   Edge's to give its instances (the URI carries none: `ObjectStorage.uri`).
 - Not built: serving Edges from the Catchment (seam 1).
+- **External Edges** (2026-12-12, the author's call: no open-source Edge server; few people run the OSS directly, it
+  is there to be open): `edge add --compute external` (`edges.EXTERNAL`) is an Edge with compute that gets no sync
+  (`_sync_edges` skips it); its operator runs `python -m duckstring.edge.boot STORAGE NAME@MAJOR --catchment URL
+  --edge NAME --follow [S]` per line, the token in `DUCKSTRING_EDGE_TOKEN` (`boot.TOKEN_ENV`, withheld from the App).
+  `boot.fetch_line` reads `GET /api/edges/{name}/state` (absent line, `error` or `stopped` → `BootError`) and the
+  line's `env` goes over the boot's (`prepare(extra_env=, build_root=)`). `--follow` keeps the boot as the App's
+  parent (`_follow`): every S (default 30) `_wanted` gives a marker (state: build + restart counter; else
+  `current.json`'s build + `deployed_at`), a change unpacks to `{dir}/builds/{n}` then stops the old child
+  (process group SIGTERM, SIGKILL after `stop_grace_s`) and starts the new one; `stopped` stops it until the line
+  runs; a failed check keeps the running build; the App's exit ends the boot with its code. Not at such an Edge:
+  sign-in, Taps, `[app] static`, the loading page, Media links, scaling. Guide `guides/serving_apps_from_an_edge.md`.
+  Tests: `test_edge_apps` (`external`).
 - Tests: `tests/test_edge_apps.py` (fake compute `tests/edge_fake_compute.py`).
 
 ## Shares and Share Ducts (`shares/`, `catchment/shares.py`, `routes/share.py`, `cli/share.py`, `poller._poll_share`, migration `047`; see `plans/shares.md`)

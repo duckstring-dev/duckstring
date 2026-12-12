@@ -479,3 +479,143 @@ def test_the_boot_trusts_a_records_certificate_from_the_lines_environment(tmp_pa
     assert "DUCKSTRING_RECORDS_CA" not in env
     url, _, path = env["DUCKSTRING_RECORDS_URL"].partition("&sslrootcert=")
     assert url.endswith("sslmode=verify-full") and Path(path).read_text().startswith("-----BEGIN CERTIFICATE")
+
+
+# ─── an Edge its operator runs (--compute external) ────────────────────────────
+
+_SERVE_PY = '''import json, os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({"build": os.environ.get("DUCKSTRING_EDGE_BUILD"), "secret": os.environ.get("DASH_SECRET"),
+                           "token": os.environ.get("DUCKSTRING_EDGE_TOKEN"), "pid": os.getpid(),
+                           "cwd": os.getcwd(), "says": SAYS}).encode()
+        self.send_response(200)
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+SAYS = "%s"
+HTTPServer(("127.0.0.1", int(os.environ["PORT"])), H).serve_forever()
+'''
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture
+def served_catchment(tmp_path):
+    """A Catchment over HTTP, for a boot to fetch its Edge's state from."""
+    import threading
+
+    import httpx
+    import uvicorn
+
+    from duckstring.catchment.app import create_app
+
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    server = uvicorn.Server(uvicorn.Config(create_app(tmp_path / "root", base_url=url), host="127.0.0.1", port=port,
+                                           log_level="error"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    with httpx.Client(base_url=url, timeout=30) as client:
+        _wait_for(lambda: _healthy(client))
+        yield url, client
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+def _healthy(client) -> bool:
+    import httpx
+
+    try:
+        return client.get("/api/health").status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+def _app(client, port: int) -> dict | None:
+    import httpx
+
+    try:
+        return httpx.get(f"http://127.0.0.1:{port}/", timeout=1).json()
+    except (httpx.HTTPError, ValueError):
+        return None
+
+
+def test_an_external_edge_gets_no_sync_and_runs_its_apps_itself(catchment_client, tmp_path, fake_compute):
+    client = catchment_client
+    r = client.post("/api/catchment/edges", json={"name": "cdn", "storage": str(tmp_path / "edge"),
+                                                  "compute": "external", "url": "https://apps.example.com",
+                                                  "token": "${env:DUCKSTRING_TEST_EDGE_TOKEN}"})
+    assert r.status_code == 200 and r.json()["compute"] == "external"
+    assert _deploy(client, "sales", {"pond.toml": _SOURCE_TOML, "src/pond.py": _SOURCE_PY}).status_code == 200
+    assert _deploy(client, "dash", {"pond.toml": _APP_TOML, "serve.py": "print('hi')\n"}).status_code == 200
+    client.app.state.driver.reconcile_edges()
+    assert fake_compute.SYNCS == []
+    r = client.get("/apps/dash/v1/", follow_redirects=False)
+    assert r.status_code == 307 and r.headers["location"] == "https://apps.example.com/apps/dash/v1/"
+    assert "dash:cdn:sales@1" in client.app.state.driver.meta  # the copy is kept for it
+    r = client.get("/api/edges/cdn/state", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert r.status_code == 200 and [line["name"] for line in r.json()["lines"]] == ["dash"]
+
+
+@pytest.mark.timeout(120)
+def test_a_boot_at_an_external_edge_fetches_its_state_and_follows_the_line(served_catchment, tmp_path, monkeypatch):
+    import os
+    import signal
+    import subprocess
+    import sys
+
+    url, client = served_catchment
+    monkeypatch.setenv("DASH_SECRET", "from the catchment")
+    edge_dir = tmp_path / "edge"
+    r = client.post("/api/catchment/edges", json={"name": "cdn", "storage": str(edge_dir), "compute": "external",
+                                                  "token": "${env:DUCKSTRING_TEST_EDGE_TOKEN}"})
+    assert r.status_code == 200, r.text
+    toml = _APP_TOML.replace('type = "app"\n', 'type = "app"\nsecrets = ["DASH_SECRET"]\n')
+    assert _deploy(client, "sales", {"pond.toml": _SOURCE_TOML, "src/pond.py": _SOURCE_PY}).status_code == 200
+    r = _deploy(client, "dash", {"pond.toml": toml, "serve.py": _SERVE_PY % "one"})
+    assert r.status_code == 200, r.text
+
+    port = _free_port()
+    boot = [sys.executable, "-m", "duckstring.edge.boot", str(edge_dir), "dash@1", "--dir", str(tmp_path / "boot"),
+            "--port", str(port), "--catchment", url, "--edge", "cdn"]
+    env = {**os.environ, "DUCKSTRING_EDGE_TOKEN": TOKEN}
+    # An Edge the Catchment doesn't run Apps on: nothing starts.
+    wrong = subprocess.run([*boot[:-1], "elsewhere"], env=env, capture_output=True, text=True, timeout=60)
+    assert wrong.returncode == 1 and "404" in wrong.stderr, wrong.stderr
+
+    proc = subprocess.Popen([*boot, "--follow", "0.3"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        first = _wait_for(lambda: _app(client, port), timeout=40)
+        assert first["says"] == "one" and first["secret"] == "from the catchment"
+        assert first["token"] is None  # the Edge's token stays with the boot
+        assert Path(first["cwd"]).resolve() == (tmp_path / "boot" / "builds" / "0" / "code").resolve()
+
+        # A redeploy: the boot unpacks the new build and replaces the App.
+        r = _deploy(client, "dash", {"pond.toml": toml.replace("1.0.0", "1.0.1", 1), "serve.py": _SERVE_PY % "two"},
+                    version="1.0.1")
+        assert r.status_code == 200, r.text
+        second = _wait_for(lambda: (b := _app(client, port)) and b["says"] == "two" and b, timeout=40)
+        assert second["build"] != first["build"] and not (tmp_path / "boot" / "builds" / "0").exists()
+
+        # `app restart`: the same build, a new process.
+        assert client.post("/api/ponds/dash/app/restart").status_code == 200
+        third = _wait_for(lambda: (b := _app(client, port)) and b["pid"] != second["pid"] and b, timeout=40)
+        assert third["says"] == "two"
+    finally:
+        proc.send_signal(signal.SIGTERM)
+        out = proc.communicate(timeout=30)[0].decode()
+    assert proc.returncode == 0, out
+    assert _app(client, port) is None  # the App went with it

@@ -311,6 +311,7 @@ An instance starts from Edge storage alone, on an image with the Catchment's ver
 
 ```bash
 python -m duckstring.edge.boot STORAGE NAME@MAJOR [--build BUILD] [--dir DIR] [--port PORT] [--status-port PORT]
+                              [--catchment URL --edge NAME] [--follow [SECONDS]]
 ```
 
 `STORAGE` is the storage URI, a directory or an `https://` URL that serves the storage's files. It unpacks the App's code and environment under `--dir` (default `/tmp/duckstring-app`), sets `PORT` (default `$PORT`, else `8080`), `DUCKSTRING_APP_PATH` and `DUCKSTRING_APP`, and runs `[app] command` in the code's directory. The Edge passes a line's `env` (below) as the boot's environment; a `DUCKSTRING_RECORDS_CA` in it is written to a file the Records URL names.
@@ -318,6 +319,10 @@ python -m duckstring.edge.boot STORAGE NAME@MAJOR [--build BUILD] [--dir DIR] [-
 Started from a storage URI or a directory, the App's [`duckstring.app.pond()`](python/app.md) reads its Sources from `sources/`. Each Parquet file it reads is fetched whole, once, into a cache on the instance's disk (`DUCKSTRING_EDGE_CACHE`, at most `DUCKSTRING_EDGE_CACHE_BYTES`; see [Environment Variables](environment.md#apps)), and `freshness()` reads `freshness.json`. Started from an `https://` URL, the App has no access to its Sources.
 
 While it unpacks the code, the boot lists `sources/` once and fetches every Parquet file and `_trickle.json` into the cache in parallel, newest file names first up to the cache's size, so the App's port opens with its data on disk. It writes the listing and the `_trickle.json` files to `.snapshot.json` in the cache, and for 60 seconds after the listing the App reads them from there, without a request to the storage. A failed fetch only delays the data: the App then fetches each file when it first reads it.
+
+With `--catchment` and `--edge`, for an Edge added with `--compute external`, the boot fetches the Edge's state from the Catchment (`GET /api/edges/{name}/state`, below), with the Edge's token from `DUCKSTRING_EDGE_TOKEN`, and starts the build the line's entry names, with its `env`. It stops with the reason when the line isn't in the state, has an `error`, or is `stopped`. The token isn't passed on to the App.
+
+With `--follow`, the boot runs the App as its child instead of replacing itself with it, and every `SECONDS` (default 30) checks for a change: with `--catchment`, the line's `build`, `restart` and `state`, else `current.json`. A new build is unpacked under `builds/` in `--dir` while the App runs, then the App is stopped (`SIGTERM` to its process group, `SIGKILL` after its `stop_grace`) and the new build started. A `stopped` line's App is stopped until the line runs again. A check that fails keeps the running build. The boot exits when the App exits, with its code, and stops the App on `SIGTERM`.
 
 With `--status-port`, the boot answers `GET /` on that port until it starts the App, with `{"code": true|false, "data": {"done": bytes, "total": bytes} | null}`: whether the code and environment are unpacked, and the data fetched so far (`null` until the listing is in, and for an App with no Sources). An Edge can show it on a loading page.
 
@@ -369,7 +374,7 @@ The Edge calls the Catchment with two routes:
 - `POST /api/edges/{name}/report` with `{"lines": {"NAME@MAJOR": {"requests": 0, "bytes_out": 0, "instances": 0, "active": 0}}}`: for each line, the requests served and bytes sent since its last report, and the instances running and requests in flight now. A line with requests runs the App's Taps, as a request to the Catchment would. The answer's `state` is a hash of the Edge's current state, which changes when there is something new to fetch.
 - `GET /api/edges/{name}/state`: the state the Catchment last sent, for an Edge that starts or has missed a sync.
 
-An Edge that sends no reports gets no Tap Refreshes for its Apps.
+An Edge that sends no reports gets no Tap Refreshes for its Apps. An Edge added with `--compute external` gets no `sync`: each instance's boot reads the state with the second route.
 
 ## Shares
 

@@ -40,6 +40,10 @@ _RECONCILING = threading.Lock()  # one pass at a time: two would upload the same
 _PROBE = ".duckstring-probe"
 COPY_RETRIES = 3  # a copy's on-change retry budget, as a Spout's: a failed delivery is retried on the next publishes
 _CLASS_SPEC = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_]\w*")
+# An Edge whose instances its operator runs (``python -m duckstring.edge.boot --catchment ... --follow``, as a service
+# on their own platform): the Catchment runs no instance and keeps the copies, but sends no state; each instance
+# fetches its line's state itself.
+EXTERNAL = "external"
 _SYNC_TIMEOUT_S = 30.0
 # The PEM an Edge instance trusts to verify a managed PostgreSQL's self-signed certificate; the boot writes it to a
 # file and adds it to the Records URL as ``sslrootcert``.
@@ -174,8 +178,9 @@ class EdgesMixin:
         compute = (compute or "").strip() or None
         token = (token or "").strip() or None
         if compute is not None:
-            if not (compute.startswith(("https://", "http://")) or _CLASS_SPEC.fullmatch(compute)):
-                raise ValueError(f"an Edge's compute is an https:// endpoint or a module:Class, not {compute!r}")
+            if not (compute == EXTERNAL or compute.startswith(("https://", "http://")) or _CLASS_SPEC.fullmatch(compute)):
+                raise ValueError(f"an Edge's compute is an https:// endpoint, {EXTERNAL!r} or a module:Class, "
+                                 f"not {compute!r}")
             if token is None:
                 raise ValueError("an Edge with compute needs --token, a ${secret:NAME} or ${env:NAME} reference the "
                                  "Edge also holds")
@@ -632,8 +637,8 @@ class EdgesMixin:
     def _sync_edges(self) -> None:
         """Send each Edge with compute its desired state when it differs from what it last accepted."""
         for edge in self.list_edges(redact=False):
-            if not edge.get("compute"):
-                continue
+            if not edge.get("compute") or edge["compute"] == EXTERNAL:
+                continue  # an external Edge's instances fetch the state themselves
             try:
                 state = self.edge_state(edge["name"])
                 digest = state_hash(state)

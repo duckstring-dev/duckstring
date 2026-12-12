@@ -64,7 +64,7 @@ const sidebars: SidebarsConfig = {
         {
           type: 'category',
           label: 'Apps',
-          items: ['guides/building_apps', 'guides/records_and_media', 'guides/scaling_apps'],
+          items: ['guides/building_apps', 'guides/records_and_media', 'guides/scaling_apps', 'guides/serving_apps_from_an_edge'],
         },
         {
           type: 'category',

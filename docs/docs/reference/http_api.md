@@ -77,7 +77,7 @@ A connection test (`/spouts/test`, `/alerts/{name}/test`) that fails returns `20
 | POST | `/api/catchment/edges` | full | Create or update an Edge. |
 | DELETE | `/api/catchment/edges/{name}` | full | Remove an Edge, taking the Apps off it. |
 | POST | `/api/edges/{name}/report` | the Edge's token, or full | An Edge with compute reports its Apps' activity. See [Edge compute](formats.md#edge-compute). |
-| GET | `/api/edges/{name}/state` | the Edge's token, or full | The state the Catchment wants an Edge with compute to be in. |
+| GET | `/api/edges/{name}/state` | the Edge's token, or full | The state the Catchment wants an Edge with compute to be in. An instance at an Edge added with `--compute external` reads its line from it. |
 | GET | `/api/shares` | read | Shares, with their stores (credential references, never values) and each line's freshness as copied. Never keys. |
 | POST | `/api/shares` | full | Create or update a Share. Body: `name`, `lines` (`POND@MAJOR` or `POND`), optional `store` (default: the share store followed by `/{name}`), `edge` (an Edge Share), `keep_s` and `fresh_within_s` (takes requests). The response holds a new key, once. |
 | DELETE | `/api/shares/{share}` | full | Remove a Share and delete its files, and its Edge location for an Edge Share. |
