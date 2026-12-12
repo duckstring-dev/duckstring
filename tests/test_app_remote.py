@@ -256,6 +256,17 @@ def test_an_instance_elsewhere_outlives_a_catchment_crash(tmp_path, monkeypatch)
         return await adopt(self, *args, **kwargs)
 
     monkeypatch.setattr(AppSupervisor, "adopt", slow_adopt)
+    # And a tunnel that takes a moment to open: an adoption under way still counts (before, a request or the warm
+    # floor started another while it opened).
+    from duckstring.catchment.tunnels import TunnelSession
+
+    listen = TunnelSession.listen
+
+    async def slow_listen(self, *args, **kwargs):
+        await asyncio.sleep(1)
+        return await listen(self, *args, **kwargs)
+
+    monkeypatch.setattr(TunnelSession, "listen", slow_listen)
     try:
         assert first.is_running("dash~1@1")
         server, thread = _serve(root, port)
