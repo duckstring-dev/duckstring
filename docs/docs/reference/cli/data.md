@@ -52,7 +52,7 @@ duckstring query SQL [--pond POND] [--at TIME [--since TIME]] [--limit N] [--csv
 duckstring query POND.TABLE [--at TIME [--since TIME]]
 ```
 
-Runs read-only SQL and prints the result, or saves it to a file. Given a table instead of SQL, it shows the table's first 10 rows.
+Runs read-only SQL and prints the result, or saves it to a file. Given a table instead of SQL, it shows the table's first 10 rows, or saves all of them.
 
 SQL runs across the catalog, where each Pond is a schema: `reports` refers to the Pond's served major, and `reports_v2` to a specific one. Users with a read-level key see only exposed tables. With `--pond`, the SQL runs against that Pond's tables, which can then be named without the schema.
 
@@ -79,7 +79,7 @@ A Pond keeps only part of its history, so a read can reach only so far back. A T
 | `--pond`, `-p` | Run the SQL against this Pond's tables, by bare name. |
 | `--at` | Read the Pond's tables as they stood at this time (ISO 8601, UTC unless it gives an offset). Needs `--pond` or `POND.TABLE`. |
 | `--since` | With `--at`: the change in the result since this time. |
-| `--limit`, `-n` | The most rows to print (default `1000`). Files are written in full. |
+| `--limit`, `-n` | The most rows to print (default `1000`, or `10` for a table). Files are written in full. |
 | `--csv`, `--json`, `--parquet` | Write the result to a file of this name instead of printing it. |
 | `--path` | Directory for the file. Defaults to `./ponds/{pond}/{table}/` for a table, `./ponds/{pond}/` with `--pond`, and the current directory otherwise. |
 

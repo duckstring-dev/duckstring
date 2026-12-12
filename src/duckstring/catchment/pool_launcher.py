@@ -38,6 +38,9 @@ def _new_agent_id() -> str:
 
     return uuid.uuid4().hex
 DEFAULT_IDLE_TIMEOUT_S = 300  # a Pool machine stops this long after its last Duck went (plans: lean-catchment part 1)
+# How long a new Pool machine's agent has to dial back before the machine counts as failed: a little under the
+# Driver's startup grace for its Ducks (driver._STARTUP_GRACE), so a Pond fails with the machine's reason.
+DEFAULT_BOOT_GRACE_S = 420.0
 
 
 class _RemoteMachine:
@@ -90,6 +93,8 @@ class LocalPoolMachine:
     """The Pool machine as a local subprocess agent with its OWN root dir — a genuinely separate
     filesystem namespace, so co-residency, local-first publish, and cross-Pool reads all behave exactly
     as on a remote machine."""
+
+    boot_grace_s = 45.0
 
     def __init__(self, pool: str, root: Path, base_url: str, token: str,
                  data_root: str | None, persist_root: str | None):
@@ -145,6 +150,8 @@ class FargatePoolMachine(_RemoteMachine):
     """One Fargate task running the Pool agent. Rides the per-Pond FargateLauncher's config resolution
     (task-def registration, cluster/subnets/roles from the pool's deploy_config over env defaults) with
     the AGENT command as the container override. Sizing = the pool's cpu/memory."""
+
+    boot_grace_s = 150.0
 
     def __init__(self, pool: str, pool_spec: dict, fargate_launcher):
         self.pool = pool
@@ -274,6 +281,8 @@ class ExecutionPoolMachine(_RemoteMachine):
     provides ``name``, ``size``, ``start_execution``, ``execution_live`` and ``stop_execution``; an execution's
     address ends with its name."""
 
+    boot_grace_s = 150.0
+
     def __init__(self, pool: str, pool_spec: dict, launcher):
         self.pool = pool
         self.spec = pool_spec or {}
@@ -387,6 +396,11 @@ class VmPoolMachine(_RemoteMachine):
 
     def is_up(self) -> bool:
         return self._vm is not None
+
+    def console(self) -> str | None:
+        """The tail of the VM's serial console, where its boot script writes."""
+        tail = getattr(self.vl, "console_tail", None)
+        return tail(self._vm) if tail is not None and self._vm is not None else None
 
     @property
     def spot(self) -> bool:
@@ -525,6 +539,9 @@ class PoolLauncher:
         self._state: dict[str, str] = {}  # pond_key -> pending | running | exited
         self._busy_at = time.monotonic()  # the last moment a Duck ran on it or a job waited for it
         self._stopping = False  # an idle stop is under way: jobs wait for it, then start a new machine
+        self._heard: str | None = None  # the agent id last heard from
+        self._booting: tuple[str, float] | None = None  # a new machine's agent id, and when it was first seen
+        self._boot_error: str | None = None  # why the last machine was given up, until a new agent is heard
 
     def _busy(self) -> bool:
         """Caller holds the lock."""
@@ -550,6 +567,50 @@ class PoolLauncher:
                 if self._jobs:  # a spawn came while it stopped: a new machine for it
                     self.machine.start()
         return True
+
+    def check_boot(self, now: float | None = None) -> bool:
+        """Give up a machine whose agent hasn't dialled back within its boot grace (the machine's
+        ``boot_grace_s``): delete it, count its Ducks gone (so their Ponds fail with this reason, and the console
+        tail where the provider keeps one) and drop the jobs queued for it; the next spawn starts a new machine.
+        Before, a machine whose boot failed (a package install, say) stayed the Pool's machine: every Duck sent
+        to it failed as lost contact, it was never replaced, and it billed on (the 0.10.0rc2 smoke test).
+        Returns whether it gave one up."""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            agent = getattr(self.machine, "agent_id", None)
+            if agent is None or agent == self._heard or self._stopping:
+                return False
+            if self._booting is None or self._booting[0] != agent:
+                self._booting = (agent, now)
+                return False
+            waited = now - self._booting[1]
+            if waited < getattr(self.machine, "boot_grace_s", DEFAULT_BOOT_GRACE_S):
+                return False
+            self._booting = None
+            self._jobs = []
+            for key, state in list(self._state.items()):
+                if state in ("pending", "running"):
+                    self._state[key] = "exited"
+            self._stopping = True
+        try:
+            console = getattr(self.machine, "console", lambda: None)()
+        except Exception:  # noqa: BLE001 - the reason stands without the console
+            console = None
+        reason = (f"the '{self.pool}' Pool machine's agent never dialled back within {int(waited)}s of its start, "
+                  "so the machine was deleted; a new one starts on the next run")
+        self._boot_error = f"{reason}. Console: {console}" if console else reason
+        log.warning("pool '%s': %s", self.pool, self._boot_error)
+        try:
+            self.machine.stop()
+        finally:
+            with self._lock:
+                self._stopping = False
+        return True
+
+    def _hear(self, agent_id: str | None) -> None:
+        """Caller holds the lock: the current machine's agent has been heard from."""
+        self._heard = agent_id or getattr(self.machine, "agent_id", None)
+        self._boot_error = None
 
     # ── the launcher seam ─────────────────────────────────────────────────────
 
@@ -598,7 +659,7 @@ class PoolLauncher:
         return True
 
     def launch_error(self, pond_key: str) -> str | None:
-        return self.machine.error()
+        return self._boot_error or self.machine.error()
 
     @property
     def spot(self) -> bool:
@@ -628,6 +689,7 @@ class PoolLauncher:
                 return [{"kind": "shutdown"}]
             if self._stopping:
                 return []
+            self._hear(agent_id)
             jobs, self._jobs = self._jobs, []
             if jobs:
                 self._busy_at = time.monotonic()
@@ -639,6 +701,7 @@ class PoolLauncher:
             return
         key = f"{payload.get('pond')}@{payload.get('major')}"
         with self._lock:
+            self._hear(agent_id)
             self._busy_at = time.monotonic()  # a Duck exiting just now counts from now
             if kind == "duck_started":
                 self._state[key] = "running"

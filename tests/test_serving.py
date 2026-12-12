@@ -277,3 +277,39 @@ def test_a_consolidated_merge_table_reads_as_its_reconstruction(tmp_path, monkey
         assert sorted(got["rows"]) == expected
     retracted = duckdb.sql(f"SELECT count(*) FROM '{tmp_path}/.serving-cache/*.retract.parquet'").fetchall()[0][0]
     assert retracted > 0  # the anti-join path, not only new keys
+
+
+def test_a_draw_is_in_the_catalog(tmp_path):
+    """Drawn data (a Duct's or a Share's) is read like any Pond's. The catalog used to leave Draws out, so catalog
+    SQL on a consumer Catchment couldn't see what it had drawn (found by the 0.10.0rc1 smoke test's Share check)."""
+    db, mk = _driver(tmp_path)
+    d = mk()
+    d.create_duct("up", "http://up", {})
+    d.add_duct_pond("up", "sales", 1)
+    key = pond_key("sales", 1)
+    assert d.line_tables(key) == set()  # nothing landed yet
+    _publish(tmp_path, "sales", 1, "revenue", 7)
+    d._drawn_tables.clear()  # a landing moves the line's freshness, which refreshes the listing
+    assert d.line_tables(key) == {"revenue"}
+    # An operator's connection sees every drawn table.
+    assert serving_query(d, "SELECT count(*) FROM sales.revenue", sandboxed=False)["rows"] == [(7,)]
+    # A read user sees a drawn table once it is exposed, as for any Pond that declares nothing.
+    assert [t["exposed"] for t in d.serve_detail(key)] == [False]
+    with pytest.raises(duckdb.Error):
+        serving_query(d, "SELECT * FROM sales.revenue")
+    d.set_exposed(key, "revenue", True)
+    assert serving_query(d, "SELECT count(*) FROM sales.revenue")["rows"] == [(7,)]
+
+
+def test_hiding_a_table_takes_effect_at_once(tmp_path):
+    """The serving connections are cached on data_version, which the exposure toggle didn't move: a hidden table
+    stayed readable to read users until its line next published."""
+    db, mk = _driver(tmp_path)
+    _register(db, "sales", "1.0.0", "outlet", "ponds/sales/1.0.0", _cfg(serve_tables=["revenue"]), _RIPPLES)
+    _add_output_tables(db, _pv_id(db, "sales", "1.0.0"), ["revenue"])
+    _publish(tmp_path, "sales", 1, "revenue", 7)
+    d = mk()
+    assert serving_query(d, "SELECT count(*) FROM sales.revenue")["rows"] == [(7,)]
+    d.set_exposed(pond_key("sales", 1), "revenue", False)
+    with pytest.raises(duckdb.Error):
+        serving_query(d, "SELECT * FROM sales.revenue")

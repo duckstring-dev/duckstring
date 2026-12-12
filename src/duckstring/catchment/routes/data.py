@@ -157,6 +157,15 @@ class QueryRequest(BaseModel):
     format: Optional[str] = None
     at: Optional[str] = None  # read every table as it stood at this freshness (ISO 8601)
     since: Optional[str] = None  # with at: the result's change from since to at, weighted in _duckstring_d
+    limit: Optional[int] = None  # a table shown (ripple, no sql): its first rows, 10 by default, 0 for every row
+
+
+def _preview(source: str, limit: Optional[int]) -> str:
+    """The query showing a table: its first ``limit`` rows (10 when not given; 0 for all of them). Before, every
+    table shown was cut at 10 rows, a file written from one too, which the CLI's ``--limit`` help says is written
+    in full."""
+    n = 10 if limit is None else max(int(limit), 0)
+    return f"SELECT * FROM {source}" + (f" LIMIT {n}" if n else "")
 
 
 @router.get("/ponds/{outlet}/ripples/{ripple_name}", dependencies=[auth.read])
@@ -950,7 +959,7 @@ def _tap_query(request: Request, tap, body: QueryRequest):
     the Arrow result on a separate in-memory connection)."""
     from ..serving import _cache
 
-    sql = body.sql or (f"SELECT * FROM {_qi(body.ripple)} LIMIT 10" if body.ripple else None)
+    sql = body.sql or (_preview(_qi(body.ripple), body.limit) if body.ripple else None)
     if not sql:
         raise HTTPException(status_code=422, detail="give SQL, or a table to show")
     driver = request.app.state.driver
@@ -993,9 +1002,9 @@ def _pond_query(request: Request, body: QueryRequest):
     sql = body.sql
     if not sql:
         if body.ripple:
-            sql = f'SELECT * FROM "{body.pond}"."{body.ripple}" LIMIT 10'
+            sql = _preview(f'"{body.pond}"."{body.ripple}"', body.limit)
         else:
-            sql = f'SELECT * FROM "{body.pond}" LIMIT 10'
+            sql = _preview(f'"{body.pond}"', body.limit)
     if at is not None:
         return _as_of_query(request, body, major, sql, at, since)
     con = _open_pond(request, body.pond, major)
