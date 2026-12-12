@@ -158,13 +158,15 @@ def test_a_lost_machine_ends_its_instance_and_the_warm_floor_replaces_it(remote)
 
 
 def test_an_instance_elsewhere_needs_what_it_can_reach(remote):
+    """Media on the Catchment's own disk can't be reached from another machine. (A state directory can: it moves
+    through the data root, test_an_apps_state_follows_it_to_another_machine.)"""
     url, root, app, launcher = remote
     r = httpx.post(f"{url}/api/deploy", files={"pond": ("pond.zip", _zip({
-        "pond.toml": _toml().replace('state = "none"\n', ''), "main.py": _APP_PY}))},
+        "pond.toml": _toml().replace('state = "none"\n', 'state = "none"\nmedia = true\n'), "main.py": _APP_PY}))},
         data={"name": "dash", "version": "1.0.0", "type": "pond"}, timeout=60)
     assert r.status_code == 200, r.text
     r = httpx.get(f"{url}/apps/dash/v1/healthz", timeout=30)
-    assert r.status_code == 503 and 'state = \\"none\\"' in r.text or "state" in r.text
+    assert r.status_code == 503 and "Media" in r.text, r.text
     assert not launcher.spawned
 
 
@@ -282,3 +284,130 @@ def test_an_instance_elsewhere_outlives_a_catchment_crash(tmp_path, monkeypatch)
         assert not first.is_running("dash~1@1")  # without its Catchment it stopped itself
     finally:
         first.shutdown_all()
+
+
+def test_a_catchment_that_runs_no_apps_starts_a_request_elsewhere(remote, monkeypatch):
+    """With ``DUCKSTRING_APPS_ON_CATCHMENT=never`` a request finding nothing ready starts the App on its own compute,
+    even with no warm floor (otherwise the Catchment is the fallback)."""
+    monkeypatch.setenv("DUCKSTRING_APPS_ON_CATCHMENT", "never")
+    url, root, app, launcher = remote
+    r = httpx.post(f"{url}/api/deploy", files={"pond": ("pond.zip", _zip({
+        "pond.toml": _toml().replace("min_instances = 1\n", "min_instances = 0\n"), "main.py": _APP_PY}))},
+        data={"name": "dash", "version": "1.0.0", "type": "pond"}, timeout=60)
+    assert r.status_code == 200, r.text
+    assert httpx.get(f"{url}/apps/dash/v1/healthz", timeout=90).status_code == 200
+    assert [k for k, _ in launcher.spawned] == ["dash~1@1"]  # elsewhere, not here
+
+
+def test_a_catchment_that_runs_no_apps_refuses_an_app_without_compute(remote, monkeypatch):
+    monkeypatch.setenv("DUCKSTRING_APPS_ON_CATCHMENT", "never")
+    url, root, app, launcher = remote
+    r = httpx.post(f"{url}/api/deploy", files={"pond": ("pond.zip", _zip({
+        "pond.toml": _toml().replace('duck = "M"\n', "").replace("min_instances = 1\n", ""), "main.py": _APP_PY}))},
+        data={"name": "dash", "version": "1.0.0", "type": "pond"}, timeout=60)
+    assert r.status_code == 200, r.text
+    r = httpx.get(f"{url}/apps/dash/v1/healthz", timeout=30)
+    assert r.status_code == 503 and "DUCKSTRING_APPS_ON_CATCHMENT" in r.text
+    assert not launcher.spawned and not app.state.app_supervisor._of("dash@1")
+
+
+_STATE_APP_PY = '''import os
+from pathlib import Path
+
+from fastapi import FastAPI
+
+api = FastAPI()
+STATE = Path(os.environ["DUCKSTRING_APP_STATE"])
+
+
+@api.get("/healthz")
+def healthz():
+    return {"ok": True}
+
+
+@api.post("/note/{text}")
+def write(text: str):
+    (STATE / "note.txt").write_text(text)
+    return {"ok": True}
+
+
+@api.get("/note")
+def read():
+    p = STATE / "note.txt"
+    return {"note": p.read_text() if p.exists() else None, "state": str(STATE),
+            "by_download": (STATE / "by-download").exists()}
+'''
+
+
+def _deploy_stateful(url: str, extra: str = "", min_instances: int = 1) -> None:
+    toml = (_toml(extra).replace('state = "none"\n', 'state = "local"\n')
+            .replace("min_instances = 1\n", f"min_instances = {min_instances}\n")
+            .replace('[sources]\nsales = "1.0.0"\n\n', ""))
+    r = httpx.post(f"{url}/api/deploy", files={"pond": ("pond.zip", _zip({"pond.toml": toml, "main.py": _STATE_APP_PY}))},
+                   data={"name": "dash", "version": "1.0.0", "type": "pond"}, timeout=60)
+    assert r.status_code == 200, r.text
+
+
+def _note(url: str) -> dict:
+    r = httpx.get(f"{url}/apps/dash/v1/note", timeout=120)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_an_apps_state_follows_it_to_another_machine(remote):
+    from pathlib import Path
+
+    url, root, app, launcher = remote
+    _deploy_stateful(url, 'download = "cp -R $DUCKSTRING_APP_STATE/. $DUCKSTRING_APP_DOWNLOAD/ && '
+                          'touch $DUCKSTRING_APP_DOWNLOAD/by-download"\n')
+    first = _note(url)
+    assert first["note"] is None
+    assert httpx.post(f"{url}/apps/dash/v1/note/hello", timeout=30).status_code == 200
+    r = httpx.post(f"{url}/api/ponds/dash/app/restart", timeout=30)
+    assert r.status_code == 200, r.text
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline and len(launcher.spawned) < 2:
+        time.sleep(0.2)
+    second = _note(url)
+    assert [k for k, _ in launcher.spawned] == ["dash~1@1", "dash~2@1"]  # another machine
+    assert second["state"] != first["state"]
+    assert second["note"] == "hello" and second["by_download"]  # restored, as the download command wrote it
+    import json
+    import os
+
+    saved = json.loads((Path(os.environ["DUCKSTRING_DATA_ROOT"]) / "_apps" / "dash" / "m1" / "state.json").read_text())
+    assert saved["generation"] == 0 and saved["file"] == "state-0.tar.gz"  # through the data root
+
+
+def test_an_apps_state_moves_from_the_catchment_to_its_own_compute(remote):
+    url, root, app, launcher = remote
+    _deploy_stateful(url, min_instances=0)  # a request starts it here
+    assert _note(url)["note"] is None and not launcher.spawned
+    assert httpx.post(f"{url}/apps/dash/v1/note/here", timeout=30).status_code == 200
+    _deploy_stateful(url, min_instances=1)  # now kept warm on its own compute: the instance here stops and saves
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline and not launcher.spawned:
+        time.sleep(0.2)
+    assert [k for k, _ in launcher.spawned] == ["dash~2@1"]
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline and any(not i.remote for i in app.state.app_supervisor._of("dash@1")):
+        time.sleep(0.2)
+    assert _note(url)["note"] == "here"
+
+
+def test_a_stateful_app_needs_compute_that_keeps_its_instance(remote, monkeypatch):
+    url, root, app, launcher = remote
+    monkeypatch.setattr(type(launcher), "max_lifetime", lambda self, duck: 3600.0, raising=False)
+    _deploy_stateful(url)
+    r = httpx.get(f"{url}/apps/dash/v1/healthz", timeout=30)
+    assert r.status_code == 503 and "time limit" in r.text
+    assert not launcher.spawned
+
+
+def test_a_stateful_app_stays_off_spot_capacity(remote, monkeypatch):
+    url, root, app, launcher = remote
+    monkeypatch.setattr(type(launcher), "spot", lambda self, duck: True, raising=False)
+    _deploy_stateful(url)
+    r = httpx.get(f"{url}/apps/dash/v1/healthz", timeout=30)
+    assert r.status_code == 503 and "Spot" in r.text
+    assert not launcher.spawned

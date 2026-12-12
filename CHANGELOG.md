@@ -2,6 +2,99 @@
 
 Notable changes per release. Versions before 0.5.0 are recorded in the git history and the `v*` tags.
 
+## 0.10.0 (unreleased)
+
+Edges: Apps served away from the Catchment, near the people using them, from files the Catchment publishes. Also
+Shares, for data offered to Catchments you don't run, and a Catchment that does less itself, so it fits a small
+machine and can sleep. Needs `duckstring-trickle` 0.4.0, as 0.9.0 did.
+
+### Edges
+
+An Edge is object storage, usually with a CDN in front of it, defined on the Catchment as Duck pools are
+(`duckstring edge add NAME --storage URI`). Every App is published to every Edge at each deploy:
+
+- **What goes there**: the App's code, its `[app] static` files with an index, and its Python environment built
+  for the Edge's Python and platform (default 3.13 on x86_64 Linux, the official image's), whatever machine the
+  Catchment runs on. Each deploy is a build named by its contents, and `current.json` points at the current one,
+  written last. A failed upload fails the deploy unless `pond deploy --edge-retry`; a background worker publishes
+  Apps deployed before the Edge was added and keeps every Edge up to date.
+- **Starting from it**: `python -m duckstring.edge.boot STORAGE NAME@MAJOR` starts an App instance from Edge
+  storage alone, on any machine with the Catchment's Duckstring (the official image has it). It fetches the App's
+  Source data into a local cache while it unpacks, so the App's port opens with its data on disk.
+- **Edge compute**: an Edge added with `--compute` runs the Apps' instances, and the Catchment runs none. The
+  Catchment keeps a copy of each App's Sources in the Edge's storage, brought up to date after every Run of the
+  Source; `duckstring.app.pond()` at the Edge reads the copy, and `freshness()` reports it. Visitors who reach the
+  Catchment are redirected to the Edge's `--url`. With `--compute https://...`, the Catchment sends the Edge each
+  App's desired state (its build, scaling, environment, Kill) and the Edge reports requests back, so Taps run; the
+  contract is in Formats. With `--compute external`, you start the instances yourself: the boot's `--catchment`
+  and `--edge` fetch the App's state with the Edge's token, and `--follow` keeps it on the current build through
+  redeploys, restarts and Kills. See the new guide, Serving Apps from an Edge.
+
+### Shares
+
+A Share offers Pond lines to Catchments the source doesn't run, without them calling it.
+`duckstring catchment share add NAME POND@MAJOR... --store URI` copies the lines to a store (any object-store URI
+or directory) after every Run, and consumers draw them with a Share Duct
+(`duckstring catchment duct share NAME STORE`). Only changed files are copied, `_trickle.json` last, so a reader
+never sees part of a Run.
+
+- **Requests**: with `--requests --fresh-within D`, a consumer can ask the source for fresher data with the Share's
+  own key, and is never answered with data the source would have to run more often than `D` for. A request the
+  bound holds back is kept and sent once it can be.
+- **Replicas**: a consumer's `--via STORE` keeps a replica nearer to it, shared by Catchments that name the same
+  one, with a lease so only one copies a line at a time, and checksums so a reader never takes a file that differs
+  from the source's.
+- **Edge Shares**: with `--edge`, the source keeps a second copy in an Edge's storage, for readers far from the
+  store.
+- **Short-lived credentials**: any object-store URI takes `credentials_url=` and `credentials_token=`, fetching S3
+  keys, a Google token or an Azure SAS from that URL as they expire. Copies between two stores on the same
+  credentials are made server side.
+
+`catchment settings --share-store URI` gives every Share a default store under it.
+
+### A leaner Catchment
+
+- **Sleep readiness**: `GET /api/catchment/sleep` says whether the Catchment could stop now without cutting work
+  short, what keeps it running, and when it next acts on its own, for a host that stops idle Catchments.
+- **Ducks stop when idle**: a Duck stops 30 seconds after its Pond goes idle, whether or not the Pond has a
+  recurring Refresh; before, any recurring Refresh kept every Duck running. A pool's machine stops after the pool's
+  `--idle-timeout` (default 300 seconds) with no Duck on it, and starts again for the next Run.
+- **Spouts delivered by the Duck**: a Spout's delivery runs on the Source Pond's Duck while it's still running,
+  reading its own copy of the output, so a large delivery doesn't load the Catchment. The Catchment takes a
+  delivery back when the Duck can't make it. `DUCKSTRING_SPOUTS_ON_DUCKS=never` keeps them all on the Catchment.
+- **App state kept in the data root**: an App with compute of its own and `state = "local"` saves its state
+  directory to the data root when an instance stops, and the next instance restores it wherever it starts.
+  `[app] save_state_every` saves while it runs.
+- **Small machines**: the memory held back for the Catchment itself is a quarter of the machine's memory under
+  8 GB, instead of 2 GB, and the Catchment's own PostgreSQL for Records sizes its settings from the memory it's
+  given.
+- **Spot capacity**: `DUCKSTRING_EC2_SPOT`, `DUCKSTRING_GCE_SPOT` and `DUCKSTRING_AZUREVM_SPOT` (or Spot on a pool
+  in the web UI) run VM Ducks on Spot capacity. A Duck whose machine is taken back has its Runs run again on a new
+  one, reading the same Source data, without spending its retry budget. Tested against simulated cloud APIs only.
+
+### Apps and Ponds
+
+- **Pond secrets**: `[pond] secrets = ["NAME", ...]` gives a Pond's code (or an App's) those secrets from the
+  store as environment variables, wherever its Duck or instance runs. A name set nowhere is reported at deploy.
+- **Media links**: `duckstring.app.media_link(path, expires_in=3600)` makes a link anyone holding it can download a
+  Media file from until it expires, without signing in and without the bytes passing through the App.
+- **A loading page**: a browser opening an App that isn't running yet gets a loading page after a second and a
+  half, which reloads into the App when it's ready. `[app] splash = false` turns it off.
+
+### Tap freshness is required (breaking)
+
+`refresh tap add` (and the API and web UI) now requires `--fresh-within`. Its old default of 0 made every query
+through a busy app a Refresh back to the Inlets, so it's now a choice. Existing Taps keep their setting.
+
+### Other changes
+
+- The official image runs its command under `tini`, and a Duck ends at once on `SIGTERM`, so a stopped container
+  no longer waits for the platform's force-kill.
+- The package carries a skill for coding agents, built from this version's docs, at
+  `duckstring/.agents/skills/duckstring/`, and each GitHub Release attaches it as a zip.
+- Migrations `044` to `047` add Edges, Edge compute, Pond secrets and Shares. They apply on start, and a 0.9.0
+  Catchment upgrades in place.
+
 ## 0.9.0 — 2026-11-26
 
 Records and Media, the data Apps keep, and fixes from two showcase pipelines run unattended on 0.8.0: Melbourne's

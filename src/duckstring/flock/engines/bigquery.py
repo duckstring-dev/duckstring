@@ -133,7 +133,14 @@ def _rewrite(tree, exp):
         if name in _PARTS:
             return parse(f"extract({_PARTS[name]} FROM ({node.this.sql('duckdb')}))")
         if isinstance(node, exp.DayOfWeek):
-            return parse(f"(extract(dayofweek FROM ({node.this.sql('duckdb')})) - 1)")
+            # The engine's own function (Sunday 1) written as it is: from 30.40, sqlglot adjusts DuckDB's
+            # dayofweek itself, so leaving the DuckDB function to it subtracted the 1 twice.
+            arg = parse(node.this.sql("duckdb"))
+            call = exp.Extract(this=exp.var("DAYOFWEEK"), expression=arg)
+            out = exp.Paren(this=exp.Sub(this=call, expression=exp.Literal.number(1)))
+            for n in out.walk():
+                n.set("_duckstring", True)
+            return out
         return node
 
     return tree.transform(fix)

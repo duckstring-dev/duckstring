@@ -168,13 +168,14 @@ def pool_add(
     instance_type: Optional[str] = typer.Option(
         None, "--instance-type", "-t", help="Machine type for a VM backend (EC2, Azure VMs or Compute Engine)."),
     min_instances: Optional[int] = typer.Option(None, "--min", help="Minimum size. Stored; automatic scaling isn't "
-                                                                    "implemented yet."),
+                                                                    "currently supported."),
     max_instances: Optional[int] = typer.Option(None, "--max", help="Maximum size. Stored; automatic scaling isn't "
-                                                                    "implemented yet."),
+                                                                    "currently supported."),
     keep_warm: Optional[int] = typer.Option(None, "--keep-warm", help="Spare capacity. Stored; automatic scaling isn't "
-                                                                      "implemented yet."),
-    idle_timeout: Optional[int] = typer.Option(None, "--idle-timeout", help="Idle seconds before scaling down. Stored; not "
-                                                                            "implemented yet."),
+                                                                      "currently supported."),
+    idle_timeout: Optional[int] = typer.Option(None, "--idle-timeout", help="Seconds the pool's machine keeps running "
+                                                                            "with no Duck on it (default 300; 0 keeps "
+                                                                            "it running)."),
     region: Optional[str] = typer.Option(None, "--region", help="AWS region for an EC2 pool (defaults to the Catchment's)."),
 ) -> None:
     """Create or update a Duck pool.

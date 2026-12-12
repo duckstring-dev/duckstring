@@ -29,16 +29,15 @@ from pydantic import BaseModel
 from .. import auth
 from ..app_supervisor import AppDownloadError, app_state_dir, is_app_file, snapshot_apps
 from ..db import locked
+from ..state_sync import REBUILT_DIRS
 
 router = APIRouter()
 
 _SKIP_SUFFIXES = (".db-wal", ".db-shm")  # subsumed by the SQLite snapshot
 _SKIP_NAMES = {"secrets.json", "secrets.json.tmp", "google-credentials.json"}  # secrets never travel in a bundle
 _SERVING_TMP = ".serving-tmp"  # the sandbox's private spill dir (see serving._temp_dir)
-# Top-level dirs rebuilt on demand, never shipped: Pond environments and uv's cache
-# (plans/pond-environments.md). Hundreds of MB, and an environment only works at the path and with the
-# interpreter it was built for, so a copy elsewhere is useless; deploys and Ducks rebuild them.
-_REBUILT_DIRS = {"envs", "uv-cache", ".serving-cache"}  # .serving-cache: serving.consolidation files
+# Top-level dirs rebuilt on demand, never shipped (plans/pond-environments.md): deploys and Ducks rebuild them.
+_REBUILT_DIRS = REBUILT_DIRS
 # Records' PostgreSQL files can't be copied while it runs: a pg_dump goes in instead (records/records.dump, which
 # a fresh Catchment restores). Its key travels with the dump only as the derived passwords it no longer needs.
 _DUMPED_DIRS = {"records"}
@@ -85,7 +84,30 @@ def get_settings(request: Request):
     db = _db(request)
     with locked(db):
         status["has_data"] = cloud.has_published_data(db)
+    status["share_store"] = _redacted_share_store(app.state.driver.share_store_setting())
     return status
+
+
+def _redacted_share_store(uri: str | None) -> str | None:
+    from ..edges import redact_storage
+
+    return redact_storage(uri) if uri else None
+
+
+class _ShareStoreBody(BaseModel):
+    share_store: str = ""  # empty: none (every Share then names its --store)
+
+
+@router.put("/catchment/share-store", dependencies=[auth.full])
+def put_share_store(request: Request, body: _ShareStoreBody):
+    """Where Shares live by default (plans/shares.md): a Share made without a store is kept at
+    ``{share_store}/{share}``. Existing Shares keep their stores."""
+    driver = request.app.state.driver
+    try:
+        driver.set_share_store(body.share_store.strip() or None)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {"share_store": _redacted_share_store(driver.share_store_setting())}
 
 
 def _catchment_name(db) -> str:
@@ -276,6 +298,71 @@ def delete_duck_pool(request: Request, name: str):
     return {"ok": True}
 
 
+# ─── Edges (plans/edge-storage.md) ──────────────────────────────────────────────
+
+
+class _EdgeBody(BaseModel):
+    name: str
+    storage: str                  # an object-store URI (credentials as ${env:}/${secret:} references) or a directory
+    python: str | None = None     # the Edge's instances' Python (default 3.13, the official image's)
+    platform: str | None = None   # uv's --python-platform (default x86_64-manylinux_2_28)
+    url: str | None = None        # where the Edge serves Apps (plans/edge-apps.md)
+    compute: str | None = None    # an https:// endpoint speaking the contract, or module:Class
+    token: str | None = None      # a ${secret:}/${env:} reference both sides present
+
+
+@router.get("/catchment/edges", dependencies=[auth.read])
+def list_edges(request: Request):
+    """The defined Edges, with the Apps published to them. Storage URIs show credential references, never values."""
+    return {"edges": request.app.state.driver.list_edges()}
+
+
+@router.post("/catchment/edges", dependencies=[auth.full])
+def upsert_edge(request: Request, body: _EdgeBody):
+    """Define (or redefine) an Edge, after checking its storage can be written, read and deleted. The App lines
+    that select it are published to it in the background."""
+    try:
+        return request.app.state.driver.add_edge(body.name, body.storage, python=body.python, platform=body.platform,
+                                                 url=body.url, compute=body.compute, token=body.token)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+@router.delete("/catchment/edges/{name}", dependencies=[auth.full])
+def delete_edge(request: Request, name: str):
+    """Drop an Edge's definition, taking the Apps off it. What is in its storage stays."""
+    try:
+        request.app.state.driver.remove_edge(name)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"no Edge {name!r}") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    return {"ok": True}
+
+
+class _EdgeReport(BaseModel):
+    lines: dict[str, dict] = {}   # {"name@major": {requests, bytes_out, instances, active}}, since the last report
+
+
+@router.post("/edges/{name}/report", dependencies=[auth.edge])
+def edge_report(request: Request, name: str, body: _EdgeReport):
+    """An Edge's report of its Apps' activity (plans/edge-apps.md): Taps run for lines that had requests. Answers
+    with the hash of the Edge's desired state, so it can tell when to fetch it again."""
+    try:
+        return request.app.state.driver.edge_report(name, body.lines)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"no Edge {name!r}") from None
+
+
+@router.get("/edges/{name}/state", dependencies=[auth.edge])
+def edge_state(request: Request, name: str):
+    """The Edge's desired state, as the Catchment sends it: every App line it runs, with its manifest."""
+    state = request.app.state.driver.edge_state(name)
+    if state is None:
+        raise HTTPException(status_code=404, detail=f"no Edge {name!r} with compute")
+    return state
+
+
 # ─── Instance types + the cloud-enable verification probe ────────────────────────
 #
 # Both use the control-plane credentials of the Catchment's cloud (AWS where the data root is local, as
@@ -372,6 +459,17 @@ def _tar_size(file_sizes: list[int]) -> int:
     content per file, 1024-byte end marker) — lets the client show a real progress total."""
     total = sum(512 + ((size + 511) // 512) * 512 for size in file_sizes)
     return total + 1024
+
+
+@router.get("/catchment/sleep", dependencies=[auth.read])
+def sleep_readiness(request: Request):
+    """Whether the Catchment could stop now (plans/sleep-readiness.md): ``can_sleep``, what keeps it up (``busy``),
+    and when it next acts on its own (``wake_at``, with every reason in ``wakes``)."""
+    from .. import egress_worker, poller
+    from ..sleep import readiness
+
+    return readiness(request.app.state.driver, getattr(request.app.state, "app_supervisor", None),
+                     copy_tasks=len(egress_worker._copy_tasks), share_landings=len(poller.share_landings))
 
 
 @router.get("/catchment/usage", dependencies=[auth.full])

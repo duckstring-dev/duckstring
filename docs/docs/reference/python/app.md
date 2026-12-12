@@ -54,7 +54,7 @@ Returns the App's freshness and each Source's, as the Catchment last reported th
 
 A Source's freshness moves on every Run, including Runs that found nothing to change. Its `changed` time moves only when its data did, so an App that caches what it builds from a Source can rebuild when `changed` moves.
 
-The values are timezone-aware UTC. Under `pond run` it returns `{"freshness": None, "sources": {}, "changed": {}}`.
+The values are timezone-aware UTC. Under `pond run` it returns `{"freshness": None, "sources": {}, "changed": {}}`. In an instance at an [Edge](../cli/edge.md), it reports the freshness of the Edge's copies of the Sources, checked at most every 10 seconds.
 
 ## `hold`
 
@@ -63,7 +63,7 @@ with pond.hold():
     ...
 ```
 
-Keeps the versions each Source has published now readable while the block runs. A read inside a request needs no hold: the Catchment keeps what a request may read until its response has been sent. Use it for reads outside a request, such as in a background thread or a cache filled at startup. Under `pond run` it does nothing.
+Keeps the versions each Source has published now readable while the block runs. A read inside a request needs no hold: the Catchment keeps what a request may read until its response has been sent. Use it for reads outside a request, such as in a background thread or a cache filled at startup. Under `pond run` it does nothing, and at an Edge, where a replaced file stays readable for 15 minutes, it does nothing either.
 
 ## Records
 
@@ -126,6 +126,21 @@ app.media_url() -> str
 Returns where the App line's Media is: a local folder, or an object-store URI. The same value is in `DUCKSTRING_MEDIA_URL`.
 
 **Raises** `RuntimeError` when the App doesn't declare `media = true`.
+
+### `media_link`
+
+```python
+app.media_link(path: str, expires_in: int = 3600) -> str
+```
+
+Returns a link to one of the App line's Media files that anyone holding it can download until it expires, without signing in and without the bytes passing through the App: the Catchment serves it, or the Edge for an App running there. Use it for an image a page shows or a file a page offers. The link is a path under the App's base path, `/apps/{name}/v{major}/_duckstring/media/{path}?e=…&s=…`, so it works as written in the App's pages.
+
+| Parameter | Description |
+|---|---|
+| `path` | The file's path in Media, as `media()` takes it. |
+| `expires_in` | Seconds until the link stops working. |
+
+**Raises** `RuntimeError` outside a Catchment or an Edge (under `pond run`), or when the App doesn't declare `media = true`. `ValueError` for a path outside the line's Media, or an `expires_in` that isn't above 0.
 
 ## `report_load`
 

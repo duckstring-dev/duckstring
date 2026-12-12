@@ -188,6 +188,7 @@ duckstring duck set sales --duck heavy
 | `DUCKSTRING_AZUREVM_ASSIGN_PUBLIC_IP` | `true` | Give each VM a public IP for outbound access. |
 | `DUCKSTRING_AZUREVM_PIP_SPEC` | `duckstring[azure]==<version>` | What the VM installs. |
 | `DUCKSTRING_AZUREVM_DISK_GB` | the image's | OS disk size. |
+| `DUCKSTRING_AZUREVM_SPOT` | `false` | Run VMs as Spot VMs (see [Spot capacity](#spot-capacity)). |
 
 Without an instance type, a VM is a `Standard_D2s_v5`.
 
@@ -196,6 +197,18 @@ A VM downloads uv, Python and Duckstring when it boots. New Azure subnets have n
 :::
 
 An Azure VM whose operating system has shut down is still allocated and still billed. The Catchment therefore deletes a Duck's VM, with its disk, network interface and IP, once the Duck has finished. After a restart, its first VM launch deletes any of its VMs it finds stopped, and when the Catchment shuts down it deletes the VMs it started.
+
+### Spot capacity
+
+Spot VMs cost a fraction of regular ones, and Azure can evict one at 30 seconds' notice. Set `DUCKSTRING_AZUREVM_SPOT=true` to run VM Ducks as Spot VMs, or set Spot on one pool in the web UI's compute settings, which overrides the environment. The maximum price is the regular price, so a VM is evicted only when Azure needs the capacity back.
+
+An evicted VM is deallocated. A Duck's VM never deallocates itself, so when a Duck on a Spot VM goes quiet and its VM is deallocated, the Catchment treats it as an eviction: it deletes the VM, starts a new one, and runs the interrupted Runs again, reading the same Source data as before. This doesn't count against the Pond's retry budget. A Run evicted five times fails as a lost Duck. Deallocating a Spot Duck's VM by hand looks the same.
+
+A Pool's machine can be Spot too, and when it is taken back every Duck on it is treated the same way.
+
+An App that keeps a state directory (`[app] state = "local"`) doesn't start instances on Spot capacity, because its state is saved only when an instance stops.
+
+Spot VMs have been tested against a simulated Azure API only, not a real subscription.
 
 ## Running the Catchment on Azure
 
@@ -282,7 +295,7 @@ Duck VMs have no inbound access, and their SSH key is one nobody holds. Don't ad
 Duckstring itself costs nothing; you pay Azure for:
 
 - the Catchment's machine or Container App, which runs continuously and is most of a small deployment's cost;
-- Ducks, per run, since each is stopped when its Pond goes idle (a Pond with a recurring Refresh keeps its Duck warm, and a Duck that loses its Catchment stops itself after an hour idle; see `DUCKSTRING_DUCK_ORPHAN_MINUTES`);
+- Ducks, per run, since each is stopped 30 seconds after its Pond goes idle (a pool's machine after the pool's idle timeout, and a Duck that loses its Catchment stops itself after an hour idle; see `DUCKSTRING_DUCK_ORPHAN_MINUTES`);
 - the Log Analytics workspace, and the container registry if you use one;
 - a Databricks SQL warehouse, while it runs, only when the Flock uses it;
 - storage and transactions.

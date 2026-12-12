@@ -13,8 +13,8 @@ catches a dead machine). The **machine backend** brings up the ONE machine per P
   per-Pond launchers' config resolution (image/roles/networking from the pool's deploy_config over the env
   defaults). Real-cloud validation is the gate run's job.
 
-A Pool never scales out (one filesystem, by definition — plans/persist.md); machine idle/scale-to-zero
-scheduling is deferred (v1: the machine starts on first need, stops on shutdown_all)."""
+A Pool never scales out (one filesystem, by definition: plans/persist.md). The machine starts on first need and
+stops after the Pool's idle timeout with no Duck on it (``PoolLauncher.stop_if_idle``), or on shutdown_all."""
 
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 _PROBE_INTERVAL_S = 30.0
+DEFAULT_IDLE_TIMEOUT_S = 300  # a Pool machine stops this long after its last Duck went (plans: lean-catchment part 1)
 
 
 class _RemoteMachine:
@@ -313,12 +314,28 @@ class VmPoolMachine(_RemoteMachine):
         self.vl = launcher
         self._vm: tuple | None = None
         self._error: str | None = None
+        self._lost_preempted = False
 
     def _record(self):
         return self._vm[-1] if self._vm else None
 
     def _forget(self) -> None:
-        self._vm = None
+        """The machine is gone: judge whether it was preempted while the provider still holds it (an Azure eviction
+        is read from the VM), then delete it, since a stopped VM still bills (its disk, on Compute Engine)."""
+        lost, self._vm = self._vm, None
+        self._lost_preempted = False
+        if lost is None:
+            return
+        try:
+            check = getattr(self.vl, "vm_preempted", None)
+            self._lost_preempted = bool(self.spot and check is not None and check(lost))
+        except Exception:
+            log.warning("%s pool '%s': could not ask whether its machine was preempted", self.vl.name, self.pool,
+                        exc_info=True)
+        try:
+            self.vl.delete_vm(lost)
+        except Exception:
+            log.warning("%s pool '%s': could not delete its lost machine", self.vl.name, self.pool, exc_info=True)
 
     def _probe(self) -> bool:
         return self.vl.vm_live(self._vm)
@@ -336,6 +353,7 @@ class VmPoolMachine(_RemoteMachine):
             self._vm = self.vl.start_vm(vm_name(f"pool-{self.pool}"), self.spec.get("deploy_config") or {},
                                         self.spec.get("instance_type") or self.vl.default_size,
                                         _agent_args(self.pool, self.vl), role="pool-agent")
+            self._lost_preempted = False
             self._error = None
             log.info("%s: creating pool machine %s for pool '%s'", self.vl.name, self._vm[-1], self.pool)
         except Exception as exc:
@@ -344,6 +362,20 @@ class VmPoolMachine(_RemoteMachine):
 
     def is_up(self) -> bool:
         return self._vm is not None
+
+    @property
+    def spot(self) -> bool:
+        from .vm_boot import spot_requested
+
+        return spot_requested(self.spec.get("deploy_config"), getattr(self.vl, "spot", None))
+
+    def preempted(self) -> bool:
+        """Whether the provider took the Pool's machine back (a Spot machine only). Asked once the machine is
+        found gone, which :meth:`_forget` has judged."""
+        if self._vm is None:
+            return self._lost_preempted
+        check = getattr(self.vl, "vm_preempted", None)
+        return bool(self.spot and check is not None and check(self._vm))
 
     def stop(self) -> None:
         if self._vm is None:
@@ -367,13 +399,14 @@ class Ec2PoolMachine(_RemoteMachine):
         self.spec = pool_spec or {}
         self.el = ec2_launcher
         self._instance_id: str | None = None
+        self._lost_id: str | None = None  # the instance found gone, for ``preempted``
         self._error: str | None = None
 
     def _record(self) -> str | None:
         return self._instance_id
 
     def _forget(self) -> None:
-        self._instance_id = None
+        self._lost_id, self._instance_id = self._instance_id, None
 
     def _probe(self) -> bool:
         try:
@@ -409,6 +442,7 @@ class Ec2PoolMachine(_RemoteMachine):
         try:
             self._instance_id = self.el.start_pool_instance(
                 self.pool, self.spec, f"duckstring.duck.pool_agent {agent_args}")
+            self._lost_id = None
             self._error = None
         except Exception as exc:
             log.exception("ec2: failed to start the pool machine for '%s'", self.pool)
@@ -416,6 +450,17 @@ class Ec2PoolMachine(_RemoteMachine):
 
     def is_up(self) -> bool:
         return self._instance_id is not None
+
+    @property
+    def spot(self) -> bool:
+        from .vm_boot import spot_requested
+
+        return spot_requested(self.spec.get("deploy_config"), getattr(self.el, "spot", None))
+
+    def preempted(self) -> bool:
+        """Whether EC2 took the Pool's machine back (a Spot interruption)."""
+        instance = self._instance_id or self._lost_id
+        return bool(instance is not None and self.spot and self.el.instance_preempted(instance))
 
     def stop(self) -> None:
         if self._instance_id is None:
@@ -433,16 +478,40 @@ class Ec2PoolMachine(_RemoteMachine):
 class PoolLauncher:
     """The launcher for one named Pool: supervision jobs to the agent, process state from its reports.
     Implements the same seam as every other launcher backend (ensure/terminate/is_running/launch_error/
-    shutdown_all); the DispatchingLauncher routes named-Pool spawns here."""
+    shutdown_all); the DispatchingLauncher routes named-Pool spawns here.
+
+    The machine stops once none of its Ducks has been running, and no job has been waiting for it, for the Pool's
+    ``idle_timeout`` (default :data:`DEFAULT_IDLE_TIMEOUT_S`; ``0`` keeps it running): :meth:`stop_if_idle`, from
+    the Driver's tick. The next spawn starts it again."""
 
     manages_processes = True
 
-    def __init__(self, pool: str, machine):
+    def __init__(self, pool: str, machine, idle_timeout_s: float | None = None):
         self.pool = pool
         self.machine = machine
+        self.idle_timeout_s = DEFAULT_IDLE_TIMEOUT_S if idle_timeout_s is None else idle_timeout_s
         self._lock = threading.Lock()
         self._jobs: list[dict] = []
         self._state: dict[str, str] = {}  # pond_key -> pending | running | exited
+        self._busy_at = time.monotonic()  # the last moment a Duck ran on it or a job waited for it
+
+    def _busy(self) -> bool:
+        """Caller holds the lock."""
+        return bool(self._jobs) or any(v in ("pending", "running") for v in self._state.values())
+
+    def stop_if_idle(self, now: float | None = None) -> bool:
+        """Stop the machine when it has been idle for the Pool's timeout. Returns whether it stopped."""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            if self._busy():
+                self._busy_at = now
+                return False
+            if not self.idle_timeout_s or now - self._busy_at < self.idle_timeout_s or not self.machine.is_up():
+                return False
+            self._state.clear()
+        log.info("pool '%s': idle for %ss, stopping its machine", self.pool, int(now - self._busy_at))
+        self.machine.stop()
+        return True
 
     # ── the launcher seam ─────────────────────────────────────────────────────
 
@@ -492,6 +561,15 @@ class PoolLauncher:
     def launch_error(self, pond_key: str) -> str | None:
         return self.machine.error()
 
+    @property
+    def spot(self) -> bool:
+        return bool(getattr(self.machine, "spot", False))
+
+    def preempted(self, pond_key: str) -> bool:
+        """Whether the Pool's machine was taken back by its provider, so a Duck lost with it was preempted."""
+        check = getattr(self.machine, "preempted", None)
+        return bool(check is not None and check())
+
     def shutdown_all(self) -> None:
         with self._lock:
             self._jobs = [{"kind": "shutdown"}]
@@ -503,6 +581,8 @@ class PoolLauncher:
     def take_jobs(self) -> list[dict]:
         with self._lock:
             jobs, self._jobs = self._jobs, []
+            if jobs:
+                self._busy_at = time.monotonic()
             return jobs
 
     def on_event(self, payload: dict) -> None:
@@ -511,6 +591,7 @@ class PoolLauncher:
             return
         key = f"{payload.get('pond')}@{payload.get('major')}"
         with self._lock:
+            self._busy_at = time.monotonic()  # a Duck exiting just now counts from now
             if kind == "duck_started":
                 self._state[key] = "running"
             else:

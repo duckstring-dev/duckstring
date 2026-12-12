@@ -11,8 +11,10 @@
 # One image per cloud (plans/azure-gcp.md): EXTRAS picks the cloud's extra (aws, the default; azure or gcp once
 # their compute lands), so an image carries only its own cloud's packages:
 #   docker build --build-arg EXTRAS=aws -t duckstring:0.8.0-aws .
-# The ENTRYPOINT is `python -m`, so `docker run duckstring duckstring.duck --help` works, and Fargate's
-# command override is just `["duckstring.duck", "--pond", ...]`.
+# The ENTRYPOINT is `python -m` under tini, so `docker run duckstring duckstring.duck --help` works, and Fargate's
+# command override is just `["duckstring.duck", "--pond", ...]`. tini is PID 1 so the process it starts isn't: the
+# kernel never ends PID 1 on a signal it has no handler for, so a container's SIGTERM did nothing to a process
+# without one (an App's server at an Edge), and it ran until the platform's force-kill.
 
 FROM python:3.13-slim
 
@@ -39,6 +41,8 @@ RUN useradd --create-home --uid 10001 duck
 # these files (duckstring.environments.duckstring_requirement), so it works for an unreleased build too.
 COPY dist/*.whl /opt/duckstring/
 
+# packages.txt lists what the image installed (name==version): an Edge's operator puts it in Edge storage as
+# images/{version}/packages.txt, so an App's environment overlay leaves those out (plans/edge-storage.md).
 # Installed with uv, hardlinked from a uv cache kept in the image (plans/pond-environments.md). The
 # installed files ARE the cache's files, so the cache adds almost nothing to the image, and a Pond
 # environment built when a Duck starts links Duckstring's dependencies from it instead of downloading them
@@ -46,8 +50,11 @@ COPY dist/*.whl /opt/duckstring/
 RUN pip install uv \
     && uv pip install --system /opt/duckstring/duckstring_trickle-*.whl \
         "$(ls /opt/duckstring/duckstring-[0-9]*.whl)[${EXTRAS}]" \
+    && uv pip list --system --format freeze > /opt/duckstring/packages.txt \
     && mkdir -p /var/lib/duckstring \
     && chown -R duck:duck /var/lib/duckstring
+
+RUN apt-get update && apt-get install -y --no-install-recommends tini && rm -rf /var/lib/apt/lists/*
 
 # PostgreSQL from the PostgreSQL project's apt repository (PGDG), installed by `duckstring install`, which
 # also turns off Debian's default cluster (the Catchment runs its own, as the duck user).
@@ -65,5 +72,5 @@ WORKDIR /var/lib/duckstring
 # The default set: httpfs, ducklake, postgres, and azure when the azure extra is installed.
 RUN duckstring install extensions --yes
 
-ENTRYPOINT ["python", "-m"]
+ENTRYPOINT ["/usr/bin/tini", "--", "python", "-m"]
 CMD ["duckstring.duck", "--help"]

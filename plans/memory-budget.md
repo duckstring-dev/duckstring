@@ -234,3 +234,12 @@ TPC-DS chain benchmark (`bench/tpcds_chain`, runs in `results/aws/`), every outp
   slots go round-robin by name rather than by need (`dimensions` took three of six at SF1000 while `sales_feed`
   had two).
 
+## Small machines (2026-12-09)
+
+Measured on the Trickle demo (four Ponds, one Refresh, macOS): the Catchment's process idles at about 90 MB, with
+nothing deployed and after a Run alike; a Duck's process is about 70 MB before its DuckDB holds anything, and an
+idle Duck after a Run 130 to 270 MB (its DuckDB cache, up to `DUCKSTRING_IDLE_MEMORY`). The fixed 2 GB reserve is
+right from 8 GB up, but left a 4 GB machine 1.2 GB for its Ducks and floored a 2 GB one at 1 GB (half the machine,
+whatever the OS needed). The reserve is now `min(2 GB, memory / 4)` and the floor `_MIN_DUCKDB_GRANT` (256 MB):
+4 GB gives 2.2 GB, 2 GB gives 1.1 GB, 1 GB gives 0.55 GB; 8 GB and up are unchanged.
+

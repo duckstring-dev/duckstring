@@ -113,7 +113,7 @@ class TapsMixin:
 
     # ─── CRUD ─────────────────────────────────────────────────────────────────
 
-    def add_tap(self, pond: str, name: str, *, fresh_within: timedelta = timedelta(0)) -> tuple[dict, str | None]:
+    def add_tap(self, pond: str, name: str, *, fresh_within: timedelta) -> tuple[dict, str | None]:
         """Add a Tap to a Pond line and return it with its key (shown once; only its hash is kept), or ``None``
         for an App's Tap, which has none. Raises ValueError on a bad name, a duplicate, a negative period or a
         Spout."""

@@ -98,7 +98,7 @@ A Tap on an App has no key. Every request the Catchment forwards to the App's pr
 ### `refresh tap add`
 
 ```bash
-duckstring refresh tap add POND --name NAME [--fresh-within DURATION]
+duckstring refresh tap add POND --name NAME --fresh-within DURATION
 ```
 
 Adds a Tap and prints its key. The key is shown once; only a hash of it is kept. A Tap on an App has no key to print.
@@ -106,7 +106,7 @@ Adds a Tap and prints its key. The key is shown once; only a hash of it is kept.
 | Option | Default | Description |
 |---|---|---|
 | `--name`, `-n` | required | The Tap's name: letters, digits, `.`, `_` and `-`, up to 64 characters. |
-| `--fresh-within`, `-f` | `0` | Send a Refresh on a query when the newest request on the Pond, or the data, is at least this old. The Refresh asks for data no older than this, so Ponds upstream that are already that fresh don't run. `0` refreshes on every query, except while a request is already waiting for the Pond to start a run. |
+| `--fresh-within`, `-f` | required | Send a Refresh on a query when the newest request on the Pond, or the data, is at least this old. The Refresh asks for data no older than this, so Ponds upstream that are already that fresh don't run. `0` refreshes on every query, except while a request is already waiting for the Pond to start a run, so a busy app keeps the pipeline running continuously. |
 
 Durations combine units: `30s`, `5m`, `1h30m`, `1d`.
 

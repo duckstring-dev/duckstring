@@ -53,10 +53,11 @@ These are read wherever Duckstring reaches a Databricks workspace: a `/Volumes/.
 |---|---|---|
 | `DUCKSTRING_MEMORY_LIMIT` | DuckDB's default | Memory limit for each Duck's DuckDB, such as `12GB`. Also sets the size at which the Flock takes over a computation. Set it to about 80% of the Duck's memory. On the Catchment's own machine, the memory slots below set each Duck's limit instead. |
 | `DUCKSTRING_RUN_SLOTS` | `4` | How many Ducks run at once on the Catchment's own machine. Each gets an equal share of the memory budget as its DuckDB limit; a Pond that would run beyond them waits, in the order it became ready, and shows as waiting for memory. A Duck running alone may take the spare slots, keeping one for another Pond. A Run that runs out of memory is retried once with every slot, without counting against its failure budget. Each running [App](pond_toml.md#app) instance sets its `[pond] memory` aside from the budget first, as does the Catchment's own PostgreSQL for [Records](../guides/records_and_media.md#memory-and-connections), and the slots share the rest. `0` turns this off, leaving each Duck to size itself. |
-| `DUCKSTRING_MEMORY_BUDGET` | 80% of the machine's memory (or the container's limit, when lower), less 2 GB | The memory the slots divide, such as `100GB`, less what running [Apps](pond_toml.md#app) set aside. |
+| `DUCKSTRING_MEMORY_BUDGET` | 80% of the machine's memory (or the container's limit, when lower), less 2 GB, or less a quarter of the memory on a machine with under 8 GB | The memory the slots divide, such as `100GB`, less what running [Apps](pond_toml.md#app) set aside. |
 | `DUCKSTRING_IDLE_MEMORY` | `256MB` | The DuckDB limit a Duck drops to when it has nothing running, which releases what it was caching. |
 | `DUCKSTRING_DUCK_LAUNCHER` | built in | `module:Class` of a custom launcher that replaces how Ducks are started. |
 | `DUCKSTRING_DUCK_ORPHAN_MINUTES` | `60` | How long an idle Duck goes without contact from its Catchment before it exits, so a Duck whose Catchment is gone for good doesn't run indefinitely. A Duck mid-run finishes first. `0` keeps Ducks waiting forever. Set it on the Catchment, which passes it to every Duck, including cloud ones. Pool machines aren't affected. |
+| `DUCKSTRING_SPOUTS_ON_DUCKS` | `auto` | `never` keeps every Spout delivery on the Catchment. By default a Pond's Duck delivers its Spouts while it is running. See [Where deliveries run](../guides/delivering_with_spouts.md#where-deliveries-run). |
 | `DUCKSTRING_DISABLE_DUCKS` | off | Start no Ducks at all. For testing the Catchment on its own. |
 | `DUCKSTRING_DISCOVER_TIMEOUT` | `300` | Seconds a deploy waits for the Pond's code to load while its Ripples are discovered. |
 
@@ -67,7 +68,12 @@ These are read wherever Duckstring reaches a Databricks workspace: a `/Volumes/.
 | `DUCKSTRING_APP_START_TIMEOUT` | `60` | Seconds a request that starts an [App](pond_toml.md#app) waits for the App to be ready. Past that, the request gets a `503`, and the start counts as a failed one. |
 | `DUCKSTRING_APP_REMOTE_START_TIMEOUT` | `900` | Seconds an instance on other compute has to become ready, since its machine boots and builds the App's environment first. See [Scaling Apps](../guides/scaling_apps.md). |
 | `DUCKSTRING_APP_SCALER` | built in | `module:Class` of a scaler that replaces how the Catchment decides an App's number of instances. See [Scaling Apps](../guides/scaling_apps.md#a-scaler-of-your-own). |
+| `DUCKSTRING_APPS_ON_CATCHMENT` | `allowed` | `never` keeps every App off the Catchment's own machine: an App's first request starts it on its own compute even with `min_instances = 0`, and an App with no compute of its own answers `503`. Suits a Catchment on a small machine. See [Scaling Apps](../guides/scaling_apps.md#instances-on-other-compute). |
 | `DUCKSTRING_PG_BIN` | found | The `bin` directory of the PostgreSQL server the Catchment runs for [Records](../guides/records_and_media.md). Without it, the server [`duckstring install`](cli/install.md) recorded is used, else one in the usual places for Homebrew, Postgres.app and the PostgreSQL packages, else one on `PATH`. |
+| `DUCKSTRING_EDGE_DIR` | `/tmp/duckstring-app` | Where `python -m duckstring.edge.boot` unpacks an App at an [Edge](formats.md#edge-storage), when `--dir` isn't given. |
+| `DUCKSTRING_EDGE_TOKEN` | none | The Edge's token, for `python -m duckstring.edge.boot --catchment` to fetch the Edge's state with. See [Serving Apps from an Edge](../guides/serving_apps_from_an_edge.md). |
+| `DUCKSTRING_EDGE_CACHE` | `cache` under the boot's directory | Where an App's instance at an Edge keeps the Source files it has read. |
+| `DUCKSTRING_EDGE_CACHE_BYTES` | `2GB` | The most that cache holds, such as `500MB`. The files read longest ago go first. |
 | `DUCKSTRING_RECORDS_TLS_CERT`, `DUCKSTRING_RECORDS_TLS_KEY` | none | A certificate and key for the Catchment's own PostgreSQL to serve TLS with, when [`catchment records --tls-cert`](cli/catchment.md#records) isn't set. |
 
 The variables an App's own process receives, such as `PORT` and `DUCKSTRING_APP_PATH`, are listed under [`[app]`](pond_toml.md#app).
@@ -146,6 +152,7 @@ The engines' credentials are secrets (`duckstring secret set`), sent with each r
 | `DUCKSTRING_EC2_SUBNET` | | Subnet for Duck instances. |
 | `DUCKSTRING_EC2_SECURITY_GROUPS` | | Security groups for Duck instances. Without them, instances use the VPC's default group and usually can't reach the Catchment. |
 | `DUCKSTRING_EC2_ASSIGN_PUBLIC_IP` | | Whether instances get a public IP. |
+| `DUCKSTRING_EC2_SPOT` | `false` | Run Duck instances on Spot capacity. See [Spot capacity](../guides/cloud_compute_on_aws.md#spot-capacity). |
 
 ## Cloud Ducks on Container Apps
 
@@ -173,6 +180,7 @@ Azure's default backend. See [Cloud Compute on Azure](../guides/cloud_compute_on
 | `DUCKSTRING_AZUREVM_ASSIGN_PUBLIC_IP` | `true` | Whether VMs get a public IP. New Azure subnets have no default outbound access, and a VM needs it to install Duckstring. |
 | `DUCKSTRING_AZUREVM_PIP_SPEC` | `duckstring[azure]==<version>` | What the VM installs on boot. |
 | `DUCKSTRING_AZUREVM_DISK_GB` | the image's | OS disk size. |
+| `DUCKSTRING_AZUREVM_SPOT` | `false` | Run Duck VMs as Spot VMs. See [Spot capacity](../guides/cloud_compute_on_azure.md#spot-capacity). |
 
 ## Cloud Ducks on Cloud Run
 
@@ -202,6 +210,7 @@ Google Cloud's default backend. See [Cloud Compute on Google Cloud](../guides/cl
 | `DUCKSTRING_GCE_ASSIGN_PUBLIC_IP` | `true` | Whether VMs get an external IP. The default network has no Cloud NAT, and a VM needs outbound access to install Duckstring. |
 | `DUCKSTRING_GCE_PIP_SPEC` | `duckstring[gcp]==<version>` | What the VM installs on boot. |
 | `DUCKSTRING_GCE_DISK_GB` | `20` | Boot disk size. |
+| `DUCKSTRING_GCE_SPOT` | `false` | Run Duck VMs as Spot VMs. See [Spot capacity](../guides/cloud_compute_on_google_cloud.md#spot-capacity). |
 
 ## Relay
 

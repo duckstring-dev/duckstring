@@ -154,7 +154,7 @@ function transformStatus(payload: StatusPayload): Omit<StatusSlice, 'cloud'> {
     ponds[p.id] = {
       id: p.id, name: p.name, kind: p.kind,
       isDraw: p.is_draw ?? false, isSpout: p.is_spout ?? false, isPuddle: p.is_puddle ?? false, dbt: p.dbt ?? false, isApp: p.is_app ?? false,
-      sources: [], external: p.external ?? [],
+      isCopy: p.is_copy ?? false, sources: [], external: p.external ?? [],
     };
     pondInfo[p.id] = {
       version: p.version,
@@ -206,7 +206,7 @@ function transformStatus(payload: StatusPayload): Omit<StatusSlice, 'cloud'> {
 
     // A Draw's "draw" ripple, a Spout's "egress" ripple and an App's "serve" ripple are internal mechanisms,
     // not worth rendering. Skip them; the node shows bare (its running/idle/failed state is pond-level).
-    if (!p.is_draw && !p.is_spout && !p.is_app) {
+    if (!p.is_draw && !p.is_spout && !p.is_app && !p.is_copy) {
       for (const r of p.ripples) {
         const eid = `${p.id}.${r.name}`;
         ripples[eid] = { id: eid, pondId: p.id, name: r.name, parents: [] };

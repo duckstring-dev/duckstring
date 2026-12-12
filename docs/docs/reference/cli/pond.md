@@ -124,7 +124,7 @@ A Catchment runs one version of Duckstring and every Pond deployed to it runs on
 ## `deploy`
 
 ```bash
-duckstring pond deploy [-c NAME] [--all] [--git REF] [--dry-run] [--force] [--yes] [--wait [--timeout D]]
+duckstring pond deploy [-c NAME] [--all] [--git REF] [--dry-run] [--force] [--edge-retry] [--yes] [--wait [--timeout D]]
 ```
 
 Packages the Pond project and deploys it to a Catchment. Before deploying, it reports whether the version is new or previously removed (and will be restored), and asks for confirmation. It then prints how many files it's uploading and their total size.
@@ -135,6 +135,8 @@ The Catchment's section of [`puddles.toml`](#puddlestoml), if any, is sent along
 
 The Catchment builds the Pond's [Python environment](../pond_toml.md#python-dependencies) if it declares one, then loads the Pond's code in it to find its Ripples. A deployment fails, and leaves any running copy of that version in place, if the environment can't be built or the code can't be imported. The error includes uv's output or the import traceback. A first deploy of a new environment can take a minute or more.
 
+On a Catchment with [Edges](edge.md), an App is published to each Edge's storage before the deploy takes effect, and the deploy prints the build each Edge received. If publishing fails, the deploy fails and the running version stays in place, unless `--edge-retry` is given.
+
 | Option | Description |
 |---|---|
 | `--catchment`, `-c` | Catchment to deploy to. |
@@ -142,6 +144,7 @@ The Catchment builds the Pond's [Python environment](../pond_toml.md#python-depe
 | `--git` | Deploy a branch, commit or tag instead of the working directory. The Catchment clones the repository from the project's `origin` remote, so it needs access to it. |
 | `--dry-run` | List the files a deploy would upload, with their sizes, and upload nothing. Needs no Catchment. |
 | `--force` | Replace the version a line is running, in place. A running Duck keeps the code it loaded until it next starts, so changes can take effect partway through. |
+| `--edge-retry` | Deploy even if publishing an App to an Edge fails. The Catchment keeps retrying the Edge in the background, and the Edge serves the previous build until it succeeds. |
 | `--yes`, `-y` | Skip confirmations. |
 | `--wait` | After deploying, wait until the new version has completed a Run, then exit with its outcome ([Following a request](index.md#following-a-request)). A deploy doesn't start a Run itself, so something has to ask for one. |
 | `--timeout` | With `--wait`: give up after this [duration](../formats.md#durations). |

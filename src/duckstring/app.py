@@ -26,6 +26,7 @@ import json
 import os
 import re
 import threading
+import time
 from contextlib import contextmanager
 from itertools import count
 from pathlib import Path
@@ -33,6 +34,9 @@ from pathlib import Path
 ENV = "DUCKSTRING_APP"  # the JSON the runtime hands an App's process, read by pond()
 RECORDS_ENV = "DUCKSTRING_RECORDS_URL"  # the line's Records: a libpq URL signing its role in
 MEDIA_ENV = "DUCKSTRING_MEDIA_URL"  # the line's Media: a local directory or an object-store URI
+MEDIA_LINK_ENV = "DUCKSTRING_MEDIA_LINK_KEY"  # signs the line's Media links (media_link)
+SPLASH_PATH = "_duckstring/starting"  # below the App's base path: the loading page's poll (app_proxy.py)
+MEDIA_LINK_PATH = "_duckstring/media"  # below the App's base path: where its signed Media links are served
 # An App with Records names a PostgreSQL schema and role ``{name}_v{major}``: a lower-case identifier that never
 # needs quoting, well inside PostgreSQL's 63-byte limit.
 RECORDS_NAME = re.compile(r"[a-z_][a-z0-9_]{0,47}")
@@ -70,7 +74,10 @@ def app_config(info: dict, source_dir: Path | None = None) -> dict | None:
         raise ValueError("pond.toml [app] command: expected a command line")
     unknown = set(section) - {"command", "static", "idle_timeout", "state", "health", "strip_path", "download",
                               "records", "media", "migrate", "instances", "min_instances", "concurrency",
-                              "connections", "stop_grace", "scale"}
+                              "connections", "stop_grace", "scale", "save_state_every", "splash"}
+    if "edge" in unknown:
+        raise ValueError("pond.toml [app] edge: an App doesn't choose its Edge; it runs at the Edge its Catchment "
+                         "defines (duckstring edge add), and on the Catchment while there is none")
     if unknown:
         raise ValueError(f"pond.toml [app]: unknown {', '.join(sorted(unknown))}")
     static = section.get("static")
@@ -88,6 +95,15 @@ def app_config(info: dict, source_dir: Path | None = None) -> dict | None:
             raise ValueError("pond.toml [app] download: expected a command line")
         if state == "none":
             raise ValueError('pond.toml [app] download: an App with state = "none" has no state to download')
+    # An App with compute of its own keeps its state in the data root, saved when an instance stops (lean-catchment
+    # part 4); this saves it while it runs too, which needs download to copy it consistently.
+    save_every = section.get("save_state_every")
+    save_every_s = None
+    if save_every is not None:
+        if download is None:
+            raise ValueError("pond.toml [app] save_state_every: needs [app] download, which copies the state "
+                             "consistently while the App runs")
+        save_every_s = _duration_s(save_every, "[app] save_state_every")
     strip_path = section.get("strip_path", True)
     if not isinstance(strip_path, bool):
         raise ValueError("pond.toml [app] strip_path: expected true or false")
@@ -119,6 +135,11 @@ def app_config(info: dict, source_dir: Path | None = None) -> dict | None:
     health = section.get("health")
     if health is not None and (not isinstance(health, str) or not health.startswith("/")):
         raise ValueError('pond.toml [app] health: expected a path starting with "/"')
+    # A page a browser opens while no instance is ready gets Duckstring's loading page until one is (app_proxy.py,
+    # and an Edge's own); false sends it on to wait for the instance, as every other request does.
+    splash = section.get("splash", True)
+    if not isinstance(splash, bool):
+        raise ValueError("pond.toml [app] splash: expected true or false")
     from .core import parse_size
 
     try:
@@ -132,8 +153,10 @@ def app_config(info: dict, source_dir: Path | None = None) -> dict | None:
         "idle_timeout_s": _duration_s(section.get("idle_timeout", DEFAULT_IDLE_TIMEOUT), "[app] idle_timeout"),
         "state": state,
         "health": health,
+        "splash": splash,
         "strip_path": strip_path,
         "download": download,
+        "save_state_every_s": save_every_s,
         "records": records,
         "media": media,
         "migrate": migrate,
@@ -236,9 +259,11 @@ def _pond_class():
         """A read-only Pond handle for an App: it reads its Sources' newest published data, and gives each
         thread its own DuckDB cursor (web servers serve requests on several threads)."""
 
-        def __init__(self, *args, runtime: Path | None = None, **kwargs):
+        def __init__(self, *args, runtime: Path | None = None, edge: dict | None = None, **kwargs):
             self._local = threading.local()
             self._runtime = runtime
+            self._edge = edge
+            self._edge_freshness = (0.0, None)
             super().__init__(*args, **kwargs)
 
         @property
@@ -262,16 +287,22 @@ def _pond_class():
             """The App's freshness and each Source's, as the Catchment last reported them, and when each Source's
             data last changed: ``{"freshness": datetime | None, "sources": {name: datetime}, "changed": {name:
             datetime}}``. A Source's freshness moves on every Run, including Runs that changed nothing; ``changed``
-            moves only when its data did. Empty outside a Catchment."""
+            moves only when its data did. Empty outside a Catchment. At an Edge, the freshness of the Edge's copies of the
+            Sources, checked at most every 10 seconds."""
             from datetime import datetime
 
             empty = {"freshness": None, "sources": {}, "changed": {}}
-            if self._runtime is None:
+            if self._edge is not None:
+                raw = self._read_edge_freshness()
+                if raw is None:
+                    return empty
+            elif self._runtime is None:
                 return empty
-            try:
-                raw = json.loads((self._runtime / "freshness.json").read_text())
-            except (OSError, ValueError):
-                return empty
+            else:
+                try:
+                    raw = json.loads((self._runtime / "freshness.json").read_text())
+                except (OSError, ValueError):
+                    return empty
 
             def when(iso):
                 return datetime.fromisoformat(iso) if iso else None
@@ -284,8 +315,10 @@ def _pond_class():
         def hold(self):
             """Keep the Source versions current now while the block runs, for reads outside a request (a
             background thread, a cache warmed at startup). A read inside a request needs none: the Catchment
-            keeps what a request in flight may read until its response ends. A no-op outside a Catchment."""
-            if self._runtime is None:
+            keeps what a request in flight may read until its response ends. A no-op outside a Catchment, and at an Edge,
+            where a replaced file stays readable for 15 minutes."""
+            if self._runtime is None or self._edge is not None:
+                # At an Edge the copy keeps a replaced file for a grace period instead (plans/edge-apps.md).
                 yield self
                 return
             holds = self._runtime / "holds"
@@ -304,6 +337,25 @@ def _pond_class():
                 yield self
             finally:
                 path.unlink(missing_ok=True)
+
+        def _read_edge_freshness(self) -> dict | None:
+            """The Edge's ``freshness.json``, read at most every 10 seconds (each read is a request to its store)."""
+            import time
+
+            at, raw = self._edge_freshness
+            if time.monotonic() - at < 10:
+                return raw
+            from .edge import parts
+            from .storage import get_storage
+
+            raw = None
+            if self._edge.get("freshness"):
+                try:
+                    raw = json.loads(get_storage(self._edge["storage"]).read_text(*parts(self._edge["freshness"])))
+                except Exception:  # noqa: BLE001 - not written yet, or the store is unreachable: unknown
+                    raw = None
+            self._edge_freshness = (time.monotonic(), raw)
+            return raw
 
         def _stamps(self) -> dict:
             from .catchment.registry import local_publish_f
@@ -418,6 +470,38 @@ def media_url() -> str:
     return url
 
 
+def media_link_signature(key: str, path: str, expires: int) -> str:
+    """The signature on a Media link: HMAC-SHA256 of the path and expiry under the line's key, base64url."""
+    import base64
+    import hashlib
+    import hmac
+
+    mac = hmac.new(key.encode(), f"{path}\n{int(expires)}".encode(), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(mac).rstrip(b"=").decode()
+
+
+def media_link(path: str, expires_in: int = 3600) -> str:
+    """A link to one of the line's Media files that anyone holding it can download until it expires, for a page to
+    show an image or offer a download without the bytes passing through the App: the Catchment serves it (an Edge,
+    for an App it runs). A path under the App's base path (``/apps/{name}/v{major}/_duckstring/media/...``), so it
+    works as written in the App's pages. Needs ``[app] media = true``; outside a Catchment or an Edge (``pond
+    run``) there is nothing to serve it, and it raises ``RuntimeError``."""
+    from urllib.parse import quote
+
+    from .catchment.media import clean_path
+
+    key = os.environ.get(MEDIA_LINK_ENV)
+    base = os.environ.get("DUCKSTRING_APP_PATH")
+    if not key or base is None:
+        raise RuntimeError("Media links are served by a Catchment or an Edge: declare [app] media = true, and run "
+                           "the App there")
+    if not int(expires_in) > 0:
+        raise ValueError("expires_in must be a number of seconds above 0")
+    p = clean_path(path)
+    exp = int(time.time()) + int(expires_in)
+    return f"{base}/{MEDIA_LINK_PATH}/{quote(p)}?e={exp}&s={media_link_signature(key, p, exp)}"
+
+
 def media_path() -> Path:
     """The App line's Media as a local directory, for libraries that want a path. Raises ``RuntimeError`` when
     the Catchment keeps Media in an object store: use :func:`media` there."""
@@ -469,6 +553,16 @@ def _make_handle():
         from .storage import get_storage
 
         source_dirs = {s: get_storage(uri) for s, uri in cfg["source_dirs"].items()}
+    edge = cfg.get("edge")
+    if edge:  # an instance at an Edge: Sources from the copies the Catchment keeps there, through a disk cache
+        from .edge import parts
+        from .edge.cache import CachedStorage, cache_dir, cache_max_bytes
+        from .storage import get_storage
+
+        base = get_storage(edge["storage"]).child(*parts(edge["data"]))
+        cache = CachedStorage(base, directory=cache_dir(Path(edge.get("cache") or Path(cfg["root"]) / "cache")),
+                              max_bytes=cache_max_bytes())
+        source_dirs = {s: cache.child(s, f"m{m}", "data") for s, m in (cfg.get("source_majors") or {}).items()}
     remote_sources = None
     if cfg.get("remote_sources"):  # a local serve's live Puddles, read through their Catchment's query API
         from .remote_source import HttpTransport, RemoteSource
@@ -481,5 +575,5 @@ def _make_handle():
         cfg["name"], cfg.get("version", "0.0.0"), con, cfg["root"],
         source_majors=cfg.get("source_majors") or None, data_root=cfg.get("data_root"),
         sources=list(cfg.get("sources", [])), runtime=runtime, source_dirs=source_dirs,
-        remote_sources=remote_sources,
+        remote_sources=remote_sources, edge=edge,
     )

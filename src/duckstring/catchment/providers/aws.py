@@ -25,12 +25,12 @@ FARGATE = DeploySpec(
     one_of=(("image", "task_definition"),),
 )
 EC2 = DeploySpec(
-    fields=("ami", "instance_profile", "pip_spec", "subnet", "security_groups", "assign_public_ip"),
+    fields=("ami", "instance_profile", "pip_spec", "subnet", "security_groups", "assign_public_ip", "spot"),
     env={
         "ami": "DUCKSTRING_EC2_AMI", "instance_profile": "DUCKSTRING_EC2_INSTANCE_PROFILE",
         "pip_spec": "DUCKSTRING_EC2_PIP_SPEC", "subnet": "DUCKSTRING_EC2_SUBNET",
         "security_groups": "DUCKSTRING_EC2_SECURITY_GROUPS",
-        "assign_public_ip": "DUCKSTRING_EC2_ASSIGN_PUBLIC_IP",
+        "assign_public_ip": "DUCKSTRING_EC2_ASSIGN_PUBLIC_IP", "spot": "DUCKSTRING_EC2_SPOT",
     },
     required=("ami", "instance_profile"),
 )

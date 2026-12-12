@@ -231,6 +231,10 @@ class Storage:
 
 
 
+# Serialises ObjectStorage.duckdb_setup (see there).
+_DUCKDB_SETUP = threading.Lock()
+
+
 def _s3_endpoint(params: dict) -> str | None:
     """An S3-compatible endpoint override (MinIO, Ceph, R2, moto), from the URI's ``?endpoint=`` or the
     ``DUCKSTRING_S3_ENDPOINT`` environment. Absent for real AWS, which addresses buckets by region."""
@@ -391,11 +395,16 @@ class ObjectStorage(Storage):
         self.base = base.rstrip("/")
         self.params = dict(params or {})
         self._fs = None  # lazily created fsspec filesystem
+        self._fs_generation = -1  # the fetched credentials it was made with (credentials_url)
 
     # ─── fsspec ──────────────────────────────────────────────────────────────────
 
     @property
     def fs(self):
+        if self._fs is not None and self.params.get("credentials_url"):
+            _fetched_for(self.base, self.params)  # re-fetched when their life runs short
+            if self._fs_generation != _token_generation:
+                self._fs = None  # the filesystem holds the previous ones
         if self._fs is None:
             import fsspec
 
@@ -421,13 +430,35 @@ class ObjectStorage(Storage):
                         opts.setdefault("client_kwargs", {})["region_name"] = credentials.resolve(v)
                 elif k in ("key", "key_id", "secret", "token", "account_name", "account_key", "anon"):
                     opts[_FSSPEC_OPT.get(k, k)] = credentials.resolve(v)
+            if self.params.get("credentials_url"):
+                fetched = _fetched_for(self.base, self.params)
+                if protocol == "s3":
+                    opts.update(key=fetched["key_id"], secret=fetched["secret"], token=fetched.get("session_token"))
+                elif protocol == "gcs":
+                    from google.oauth2.credentials import Credentials
+
+                    opts["token"] = Credentials(fetched["token"])
+                elif protocol == "abfs":
+                    opts.pop("account_key", None)
+                    opts.pop("connection_string", None)
+                    opts["sas_token"] = fetched["sas"]
+                opts["skip_instance_cache"] = True
+                self._fs_generation = _token_generation
             if protocol == "s3":
                 endpoint = _s3_endpoint(self.params)
                 if endpoint:
                     host, ssl = _split_endpoint(endpoint)
                     opts.setdefault("client_kwargs", {})["endpoint_url"] = f"{'https' if ssl else 'http'}://{host}"
             try:
-                self._fs = fsspec.filesystem(protocol, **opts)
+                if protocol == "gcs" and self.params.get("credentials_url"):
+                    # A token scoped to a prefix can't read a bucket's layout, and gcsfs's default filesystem asks
+                    # before each operation (an UNKNOWN answer isn't cached), logging a warning each time. A Share
+                    # bucket is never hierarchical, so the plain filesystem serves it (measured 2026-12-11).
+                    from gcsfs.core import GCSFileSystem
+
+                    self._fs = GCSFileSystem(**opts)
+                else:
+                    self._fs = fsspec.filesystem(protocol, **opts)
             except ImportError as exc:
                 extra = _EXTRA_FOR_PROTOCOL.get(protocol)
                 if extra is None:
@@ -586,6 +617,9 @@ class ObjectStorage(Storage):
         being re-minted (checked here, so a stale one is refreshed). A connection that outlives one ``duckdb_setup``
         (the serving surface's views) keys on it. Always 0 for credentials DuckDB keeps fresh itself."""
         scheme = urlsplit(self.base).scheme.lower()
+        if self.params.get("credentials_url"):
+            _fetched_for(self.base, self.params)
+            return _token_generation
         if scheme in _GCS_SCHEMES and _gcs_uses_google(self.params):
             _google_token(self.params.get("credentials"))
             return _token_generation
@@ -598,7 +632,15 @@ class ObjectStorage(Storage):
         """Load DuckDB's ``httpfs`` (or ``azure``) extension and register a secret so ``COPY``/``read_parquet``
         reach the bucket or container. Mirrors the object-store egress driver. With no explicit key the
         ambient credentials are used (the AWS chain, Google's application default credentials, the Azure
-        default chain); the secret-``CREATE`` error is masked so it can never echo a credential value."""
+        default chain); the secret-``CREATE`` error is masked so it can never echo a credential value.
+
+        One at a time in a process: a secret belongs to the DuckDB instance, which every cursor of a connection (an
+        App's threads) and every connection to one database file (a Duck's Ripples) share, and two creating it at
+        once fail with a catalog write-write conflict."""
+        with _DUCKDB_SETUP:
+            self._duckdb_setup(con)
+
+    def _duckdb_setup(self, con) -> None:
         from .egress import credentials
 
         scheme = urlsplit(self.base).scheme.lower()
@@ -636,7 +678,12 @@ class ObjectStorage(Storage):
         # to address the bucket — without it an S3 read fails with "in region ''".
         region = self.params.get("region") or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
         try:
-            if key and secret:
+            if self.params.get("credentials_url"):
+                fetched = _fetched_s3_credentials(self.params)
+                bits += [f"KEY_ID '{fetched['key_id']}'", f"SECRET '{fetched['secret']}'"]
+                if fetched.get("session_token"):
+                    bits.append(f"SESSION_TOKEN '{fetched['session_token']}'")
+            elif key and secret:
                 bits.append(f"KEY_ID '{credentials.resolve(key)}'")
                 bits.append(f"SECRET '{credentials.resolve(secret)}'")
             else:
@@ -848,6 +895,88 @@ _google_creds: dict[str, object] = {}
 _token_generation = 0
 
 
+# Credentials fetched from a URL (`credentials_url=`, with `credentials_token=` a reference to its bearer token):
+# short-lived ones someone else mints, such as Duckstring Cloud's, scoped to a Share's prefix (plans/shares.md). The
+# endpoint answers a POST with the scheme's shape (_FETCHED_SHAPE) plus `expires_at?`; they are fetched again with
+# _FETCHED_MIN_LIFE_S of their life left, or every _FETCHED_DEFAULT_LIFE_S without an expiry. One response may
+# serve several stores (the cache is keyed by URL and token), which is what lets a server-side copy run between a
+# Share's store and a replica with credentials scoped to just those two.
+_FETCHED_MIN_LIFE_S = 10 * 60
+_FETCHED_DEFAULT_LIFE_S = 15 * 60
+_fetched_lock = threading.Lock()
+_fetched: dict[tuple[str, str], tuple[dict, float]] = {}
+
+
+# What each kind of store needs from the endpoint: S3 keys, a Google OAuth access token, an Azure SAS.
+_FETCHED_SHAPE = {"s3": ("key_id", "secret"), "gs": ("token",), "az": ("sas",)}
+
+
+def _fetched_kind(base: str) -> str:
+    scheme = urlsplit(base).scheme.lower()
+    if scheme in _GCS_SCHEMES:
+        return "gs"
+    if scheme in _AZURE_SCHEMES:
+        return "az"
+    return "s3"
+
+
+def _fetched_for(base: str, params: dict) -> dict:
+    """The credentials ``params["credentials_url"]`` hands out for the store at ``base``."""
+    return _fetched_credentials(params, _FETCHED_SHAPE[_fetched_kind(base)])
+
+
+def _fetched_s3_credentials(params: dict) -> dict:
+    return _fetched_credentials(params, _FETCHED_SHAPE["s3"])
+
+
+def _fetched_credentials(params: dict, need: tuple[str, ...]) -> dict:
+    """The credentials ``params["credentials_url"]`` hands out (the response, which must carry ``need``), cached
+    until little of their life is left. Errors name the URL's host, never the token or a key."""
+    global _token_generation
+    import httpx
+
+    from .egress import credentials
+
+    url = credentials.resolve(params["credentials_url"]).strip()
+    token = credentials.resolve(params["credentials_token"]) if params.get("credentials_token") else ""
+    key = (url, token)
+    with _fetched_lock:
+        held = _fetched.get(key)
+        if held and held[1] - time.time() > _FETCHED_MIN_LIFE_S and all(held[0].get(k) for k in need):
+            return held[0]
+        host = urlsplit(url).netloc or url
+        try:
+            res = httpx.post(url, headers={"Authorization": f"Bearer {token}"} if token else {}, timeout=30.0)
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"couldn't fetch storage credentials from {host}: {type(exc).__name__}") from None
+        if res.status_code >= 400:
+            detail = ""
+            try:
+                detail = str(res.json().get("detail") or res.json().get("error") or "")[:200]
+            except ValueError:
+                pass
+            raise RuntimeError(f"{host} refused storage credentials: HTTP {res.status_code}"
+                               + (f" ({detail})" if detail else ""))
+        try:
+            body = res.json()
+            fetched = {k: str(v) for k, v in body.items() if k != "expires_at" and v is not None}
+        except (ValueError, TypeError, AttributeError):
+            body, fetched = {}, {}
+        if not all(fetched.get(k) for k in need):
+            raise RuntimeError(f"{host} answered without storage credentials ({' and '.join(need)})")
+        until = time.time() + _FETCHED_DEFAULT_LIFE_S
+        if body.get("expires_at"):
+            from datetime import datetime
+
+            try:
+                until = datetime.fromisoformat(str(body["expires_at"]).replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                pass
+        _fetched[key] = (fetched, until)
+        _token_generation += 1
+        return fetched
+
+
 def _gcs_uses_google(params: dict) -> bool:
     """Whether the DuckDB half authenticates with Google credentials (no HMAC keys, not anonymous)."""
     hmac = (params.get("key_id") or params.get("key")) and params.get("secret")
@@ -921,7 +1050,9 @@ def _gcsfs_options(params: dict) -> dict:
 def _gcs_secret_body(params: dict) -> list[str] | None:
     bits = ["TYPE GCS"]
     key, secret = _resolved(params, "key_id") or _resolved(params, "key"), _resolved(params, "secret")
-    if key and secret:
+    if params.get("credentials_url"):
+        bits.append(f"BEARER_TOKEN {_q(_fetched_credentials(params, _FETCHED_SHAPE['gs'])['token'])}")
+    elif key and secret:
         bits += [f"KEY_ID {_q(key)}", f"SECRET {_q(secret)}"]
     elif _gcs_uses_google(params):
         bits.append(f"BEARER_TOKEN {_q(_google_token(params.get('credentials')))}")
@@ -983,7 +1114,11 @@ def duckdb_secret_sql(uri: str, params: dict, *, name: str) -> tuple[str, str | 
     parts = urlsplit(uri)
     scheme = parts.scheme.lower()
     params = {k.lower(): v for k, v in params.items()}
-    if scheme in _AZURE_SCHEMES:
+    if scheme in _AZURE_SCHEMES and params.get("credentials_url"):
+        sas = _fetched_for(uri, params)["sas"].lstrip("?")
+        extension, body = "azure", ["TYPE AZURE", "CONNECTION_STRING " + _q(
+            f"AccountName={azure_account(uri, params)};SharedAccessSignature={sas}")]
+    elif scheme in _AZURE_SCHEMES:
         extension, body = "azure", _azure_secret_body(uri, params)
     elif scheme in _GCS_SCHEMES:
         extension, body = "httpfs", _gcs_secret_body(params)
@@ -1011,14 +1146,32 @@ def credential_generation(location: str | None) -> int:
 
 # ─── cross-store tree copy (data-plane migration) ────────────────────────────────
 
-def _copy_file(src: "Storage", dst: "Storage", name: str) -> None:
-    """Copy one file src/name → dst/name. **Server-side** when both are object stores sharing one fsspec
-    filesystem (same provider + credentials → an S3 ``CopyObject``, no bytes through this process); a
-    streamed byte-copy otherwise (local↔object, cross-provider)."""
-    if isinstance(src, ObjectStorage) and isinstance(dst, ObjectStorage) and src.fs is dst.fs:
-        src.fs.copy(src._key(name), dst._key(name))
+def same_filesystem(a: "Storage", b: "Storage") -> bool:
+    """Whether one store's filesystem can copy between ``a`` and ``b`` itself: both object stores of one scheme
+    with the same credentials (the same fsspec filesystem, or the same options, ``credentials_url`` included)."""
+    if not (isinstance(a, ObjectStorage) and isinstance(b, ObjectStorage)):
+        return False
+    if isinstance(a, VolumeStorage) or isinstance(b, VolumeStorage):
+        return a.fs is b.fs
+    return a.fs is b.fs or (urlsplit(a.base).scheme.lower() == urlsplit(b.base).scheme.lower()
+                            and a.params == b.params)
+
+
+def copy_object(src: "Storage", dst: "Storage", *parts: str) -> None:
+    """Copy one file ``src/parts`` → ``dst/parts``. **Server-side** when one filesystem reaches both
+    (:func:`same_filesystem`: an S3 ``CopyObject``, a GCS rewrite, an Azure copy; no bytes through this process,
+    and across regions too); from a local file by upload; read then written otherwise (cross-provider)."""
+    if same_filesystem(src, dst):
+        dst.fs.copy(src._key(*parts), dst._key(*parts))
+    elif src.is_local:
+        dst.put_file(src._abs(*parts), *parts)
     else:
-        dst.write_bytes(src.read_bytes(name), name)
+        dst.write_bytes(src.read_bytes(*parts), *parts)
+
+
+def _copy_file(src: "Storage", dst: "Storage", name: str) -> None:
+    """Copy one file src/name → dst/name (:func:`copy_object`)."""
+    copy_object(src, dst, name)
 
 
 def tree_size(src: "Storage") -> "tuple[int, int]":

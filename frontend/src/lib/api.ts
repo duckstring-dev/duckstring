@@ -108,6 +108,7 @@ export interface RawPond {
   external?: string[]; // declared external sources ([pond] external), drawn as nodes feeding it
   dbt: boolean; // a dbt-mode Pond — its Ripples are dbt models
   is_app?: boolean; // an App: an Outlet serving HTTP; its one Ripple (`serve`) is synthetic
+  is_copy?: boolean; // an Edge App's copy of a Source in Edge storage ("{app}:{edge}:{source}"), kept by the Catchment
   app?: RawApp | null;
   spout: { destination: string; table: string | null; mode: string; armed: boolean } | null;
   version: string;

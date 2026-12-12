@@ -1,6 +1,6 @@
 ---
 title: Connecting Catchments
-description: Consume Ponds from another Catchment over a duct.
+description: Consume Ponds from another Catchment over a duct, or through a Share.
 ---
 
 # Connecting Catchments
@@ -94,3 +94,60 @@ duckstring catchment duct destroy ingest -c analytics            # remove the du
 ```
 
 Local Ponds that depend on a removed Draw can't run until it's drawn again.
+
+## Sharing with Catchments you don't run
+
+A duct keeps the two Catchments in touch: the consuming one waits on the upstream for changes and sends it requests, so both stay running for as long as the duct exists, and the consumer holds a key to the upstream. That suits Catchments run by one team. When the upstream's owners want to offer data to Catchments they don't run, without being called or kept awake by them, they can put it in a **Share** instead, and each consumer draws it with a **Share Duct**.
+
+A Share is kept in a store: an object-store location, or a directory, that the sharing Catchment writes and consumers can read. After every Run of each Pond it holds, `ingest` copies the files that changed into the store. A Share Duct on `analytics` reads the Share straight from the store, so `ingest` is never called to serve it.
+
+```bash
+# On ingest: keep transactions and products in a bucket
+duckstring catchment share add open transactions@1 products@1 --store 's3://shared/shares/open' -c ingest
+
+# On analytics: draw them from the Share
+duckstring catchment duct share open 's3://shared/shares/open?key_id=${secret:SHARE_KEY}&secret=${secret:SHARE_SECRET}' \
+    --sync -c analytics
+```
+
+With `duckstring catchment settings --share-store s3://shared/shares -c ingest`, a Share made without `--store` is kept at the share store followed by its name.
+
+The Draws work as they do over a duct: local Ponds declare them in `[sources]`, Trickles stay incremental, and version pins are checked against the version `ingest` runs. Give `analytics` credentials that can only read the Share's prefix.
+
+### Reading a Share from another region
+
+When the store is in another region or cloud from `analytics`, every Draw transfers data across that distance. `--via` names a store near `analytics` where it keeps a copy of the Share, a replica:
+
+```bash
+duckstring catchment duct share open 's3://shared/shares/open?...' \
+    --via 's3://replicas-sydney/shares/open?...' --sync -c analytics
+```
+
+The replica is brought up to date only when a Draw needs newer data than it holds, and another Catchment naming the same `--via` store reuses it instead of making its own. When one credential reaches both stores, the copy runs on the storage service without passing through the Catchment.
+
+Every Catchment drawing through a replica can write to it, so share a `--via` store only between Catchments run by one team. `ingest` also records a checksum of each file it copies into its store, and a consumer takes a file from the replica only when its checksum matches, otherwise reading it from the Share's store. For consumers you don't run, in other regions, use an Edge Share.
+
+### Edge Shares
+
+A Share can also be offered on an [Edge](../reference/cli/edge.md), with `--edge cdn`, which makes it an **Edge Share**. After every Run, `ingest` copies the Share to the Edge's storage as well as to its store, under `shares/open`, laid out the same way. Consumers anywhere can draw it from there, with credentials that can only read:
+
+```bash
+duckstring catchment duct share open 's3://edge-bucket/shares/open?key_id=${secret:EDGE_READ_KEY}&secret=${secret:EDGE_READ_SECRET}' \
+    --sync -c partner
+```
+
+The copy to the Edge is separate from the copy to the store, so an Edge that can't be written doesn't hold back the store's consumers. Removing the Share deletes both.
+
+### Requests for fresher data
+
+A Draw from a Share Duct is only as fresh as the Share. When `reports` asks for newer data than the Share holds, the request waits until `ingest` runs again for its own reasons. To let consumers ask for fresher data, the Share takes requests with a bound on how fresh they can ask for, and prints a key to give them:
+
+```bash
+duckstring catchment share add open transactions@1 products@1 --requests --fresh-within 1h -c ingest
+duckstring catchment duct share open 's3://shared/shares/open?...' \
+    --request https://ingest.example.com --key '${secret:OPEN_SHARE_KEY}' --sync -c analytics
+```
+
+A request runs `ingest`'s pipeline as a Refresh would, but never for data fresher than an hour old, however often consumers ask. A request for fresher data than that is kept, and asked for once the hour has passed. If `ingest`'s Inlets have [windows](scheduling.md), a request made during a window is already answered by what the Share holds.
+
+The consuming Catchment reads the Share every 10 seconds while a Draw waits on it, and otherwise every 5 minutes; `duckstring catchment duct check open` reads it at once.

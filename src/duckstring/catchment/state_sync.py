@@ -36,6 +36,10 @@ _SKIP_SUFFIXES = (".db-wal", ".db-shm")  # subsumed by the SQLite snapshot
 _SKIP_NAMES = {"secrets.json", "secrets.json.tmp", "google-credentials.json"}  # secrets never travel in a bundle
 _TIER1 = "duck.db"  # the frequent small Tier-1 object
 _MEDIA_IN_BACKUP = 256 * 10**6  # Media bytes the in-memory state bundle takes at most
+# Top-level dirs rebuilt on demand, left out of the bundle as from `catchment download` (routes/catchment.py uses
+# this set): Pond environments, uv's cache, serving consolidations and Edges' environment overlays. Hundreds of MB,
+# and an environment only works at the path and with the interpreter it was built for.
+REBUILT_DIRS = {"envs", "uv-cache", ".serving-cache", "edge-envs"}
 _TIER2 = "state.tar"  # the on-shutdown warm bundle (ledgers + registries + a duck.db snapshot)
 
 
@@ -140,7 +144,11 @@ def checkpoint_full(root: Path, backup_uri: str | None, driver=None) -> bool:
     try:
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w") as tar:
-            for path in sorted(root.rglob("*")):
+            paths = []
+            for top in root.iterdir():  # never descend into the rebuilt dirs' many files
+                if not (top.is_dir() and top.name in REBUILT_DIRS):
+                    paths.extend([top, *top.rglob("*")] if top.is_dir() else [top])
+            for path in sorted(paths):
                 if not path.is_file() or path.name.endswith(_SKIP_SUFFIXES) or path.name in _SKIP_NAMES:
                     continue
                 rel = path.relative_to(root).parts

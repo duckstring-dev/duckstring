@@ -146,8 +146,24 @@ def test_the_budget_follows_a_containers_memory_limit(tmp_path, monkeypatch, lim
     monkeypatch.setattr(driver, "_CGROUP_MEMORY_FILES", (str(tmp_path / "memory.max"),))
     monkeypatch.delenv("DUCKSTRING_MEMORY_BUDGET", raising=False)
     assert driver._container_memory_limit() == expected
-    if expected is not None:  # a 4 GB container on a bigger host: 80% less 2 GB, floored at 1 GB
-        assert driver._memory_budget() == max(int(expected * 0.8) - 2 * 10**9, 10**9)
+    if expected is not None:  # a 4 GB container on a bigger host: 80% less a quarter (2 GB from 8 GB up)
+        assert driver._memory_budget() == int(expected * 0.8) - expected // 4
+
+
+@pytest.mark.parametrize("memory,budget", [
+    (8 * 10**9, int(8e9 * 0.8) - 2 * 10**9),  # 8 GB and up: 80% less 2 GB, as before
+    (4 * 10**9, int(4e9 * 0.8) - 10**9),  # smaller: less a quarter
+    (2 * 10**9, int(2e9 * 0.8) - 5 * 10**8),
+    (10**9, int(1e9 * 0.8) - 25 * 10**7),
+    (3 * 10**8, 256 * 10**6),  # never below the least DuckDB is given
+])
+def test_a_small_machine_keeps_more_of_its_memory_for_ducks(tmp_path, monkeypatch, memory, budget):
+    from duckstring.catchment import driver
+
+    (tmp_path / "memory.max").write_text(f"{memory}\n")
+    monkeypatch.setattr(driver, "_CGROUP_MEMORY_FILES", (str(tmp_path / "memory.max"),))
+    monkeypatch.delenv("DUCKSTRING_MEMORY_BUDGET", raising=False)
+    assert driver._memory_budget() == budget
 
 
 def test_no_cgroup_files_leaves_physical_memory(tmp_path, monkeypatch):

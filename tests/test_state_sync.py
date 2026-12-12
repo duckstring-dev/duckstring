@@ -69,6 +69,9 @@ def test_full_checkpoint_bundles_ledgers_and_registries(tmp_path):
     root = tmp_path / "root"
     backup = str(tmp_path / "backup")
     _seed_state(root)
+    for d in ("envs/abc/lib", "edge-envs/k", "uv-cache/x"):
+        (root / d).mkdir(parents=True)
+        (root / d / "f.py").write_text("x")
 
     assert checkpoint_full(root, backup) is True
     assert (tmp_path / "backup" / "state.tar").exists()
@@ -82,6 +85,8 @@ def test_full_checkpoint_bundles_ledgers_and_registries(tmp_path):
     assert first_row(sqlite3.connect(str(fresh / "duck.db")).execute("SELECT id FROM t")) == (42,)
     # the write-only secret store never travels in a bundle
     assert not (fresh / "secrets.json").exists()
+    # nor do the environments and caches a Catchment rebuilds
+    assert not (fresh / "envs").exists() and not (fresh / "edge-envs").exists() and not (fresh / "uv-cache").exists()
 
 
 def test_restore_if_empty_skips_when_state_present(tmp_path):

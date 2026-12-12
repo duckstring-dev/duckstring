@@ -119,7 +119,7 @@ dev = [
 package-dir = { "" = "src" }
 
 [tool.setuptools.package-data]
-"duckstring.catchment" = ["static/**/*", "schema/*.sql"]
+"duckstring.catchment" = ["static/**/*", "schema/*.sql", "splash.html"]
 "duckstring" = ["demo/**/*", "demo/**/.gitignore", ".agents/skills/**/*"]
 
 [tool.setuptools.packages.find]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -376,6 +377,12 @@ def run(
 
     console = Console()
     project = _load_project()
+    # [pond] secrets come from this shell when run here (from the Catchment's secret store when deployed).
+    declared = project.info.get("pond", {}).get("secrets") or []
+    unset = [n for n in declared if isinstance(n, str) and n not in os.environ]
+    if unset:
+        console.print(f"[yellow]Warning:[/yellow] {', '.join(unset)} not set in this shell "
+                      "([pond] secrets are read from the environment by a local run)")
     if project.info.get("pond", {}).get("type") == "app":
         from ..local.app import serve_app
 

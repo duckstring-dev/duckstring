@@ -28,13 +28,14 @@ CONTAINERAPPS = DeploySpec(
 
 # The Azure VM deployment config (the EC2 analogue). The resource group defaults to the subnet's.
 AZUREVM = DeploySpec(
-    fields=("image", "subnet", "identity", "location", "resource_group", "assign_public_ip", "pip_spec", "disk_gb"),
+    fields=("image", "subnet", "identity", "location", "resource_group", "assign_public_ip", "pip_spec", "disk_gb",
+            "spot"),
     env={
         "image": "DUCKSTRING_AZUREVM_IMAGE", "subnet": "DUCKSTRING_AZUREVM_SUBNET",
         "identity": "DUCKSTRING_AZUREVM_IDENTITY", "location": "DUCKSTRING_AZUREVM_LOCATION",
         "resource_group": "DUCKSTRING_AZUREVM_RESOURCE_GROUP",
         "assign_public_ip": "DUCKSTRING_AZUREVM_ASSIGN_PUBLIC_IP", "pip_spec": "DUCKSTRING_AZUREVM_PIP_SPEC",
-        "disk_gb": "DUCKSTRING_AZUREVM_DISK_GB",
+        "disk_gb": "DUCKSTRING_AZUREVM_DISK_GB", "spot": "DUCKSTRING_AZUREVM_SPOT",
     },
     required=("subnet", "identity", "location"),
 )

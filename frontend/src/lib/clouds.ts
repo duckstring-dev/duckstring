@@ -39,6 +39,7 @@ export const BACKENDS: Record<string, BackendInfo> = {
       { key: 'ami', label: 'AMI', ph: 'ami-… (with duckstring installed)', required: true },
       { key: 'instance_profile', label: 'Instance profile', ph: 'duckstring-worker (IAM for S3)', required: true },
       { key: 'pip_spec', label: 'pip spec', ph: 'duckstring==x.y (boot override)' },
+      { key: 'spot', label: 'Spot', ph: 'false (true = Spot capacity, may be taken back)' },
     ],
   },
   containerapps: {
@@ -61,6 +62,7 @@ export const BACKENDS: Record<string, BackendInfo> = {
       { key: 'image', label: 'Image', ph: 'Canonical:ubuntu-24_04-lts:server:latest' },
       { key: 'assign_public_ip', label: 'Public IP', ph: 'true' },
       { key: 'pip_spec', label: 'pip spec', ph: 'duckstring[azure]==x.y (boot override)' },
+      { key: 'spot', label: 'Spot', ph: 'false (true = Spot capacity, may be taken back)' },
     ],
   },
   cloudrun: {
@@ -84,6 +86,7 @@ export const BACKENDS: Record<string, BackendInfo> = {
       { key: 'image', label: 'Image', ph: 'projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-amd64' },
       { key: 'assign_public_ip', label: 'Public IP', ph: 'true' },
       { key: 'pip_spec', label: 'pip spec', ph: 'duckstring[gcp]==x.y (boot override)' },
+      { key: 'spot', label: 'Spot', ph: 'false (true = Spot capacity, may be taken back)' },
     ],
   },
 };

@@ -114,6 +114,15 @@ Every App can read every other App's Records as `{name}_v{major}.{table}`, but i
 
 `app.media()` is an [fsspec](https://filesystem-spec.readthedocs.io) filesystem rooted at the App's Media, with relative paths, as in the `attach` endpoint above. It works the same wherever the Catchment keeps Media; for an object store, add its package (`s3fs`, `gcsfs` or `adlfs`). When Media is on the Catchment's own disk, `app.media_path()` returns the folder as a local path, for libraries that want one. Other languages get the location as `DUCKSTRING_MEDIA_URL`.
 
+To show a file in a page, or offer it as a download, without sending it through the App, give the page a link from `app.media_link`:
+
+```python
+url = app.media_link("photos/cat.jpg", expires_in=600)
+html = f'<img src="{url}">'
+```
+
+Anyone holding the link can download the file until it expires, without signing in. The Catchment serves it, or the Edge when the App runs at one.
+
 Taking only the last part of an uploaded file's name, as `PurePath(file.filename).name` does, keeps a name like `../../x` from writing outside the folder the App meant.
 
 ## Seeing the data
@@ -286,6 +295,8 @@ duckstring catchment records --use 'postgres://duckstring:${secret:RECORDS_PASSW
 
 Its user needs `CREATEROLE` and `CREATEDB`, since the Catchment makes a role and schema for each App line. Credentials are written as `${secret:NAME}` or `${env:NAME}` references, as for Spouts.
 
+App instances and Ducks connect with the URI's `sslmode` and `channel_binding`. With a self-signed server certificate, `sslmode=require&channel_binding=require` still refuses a connection that something in between has intercepted, since the sign-in is tied to the certificate the client saw. When other machines reach the server at another address than the Catchment does, give it with `--host`.
+
 Media goes on the Catchment's disk unless you name an object store first, with credentials as for a [data root](../reference/formats.md#data-root-uris):
 
 ```bash
@@ -296,7 +307,7 @@ Once an App line holds data, these settings are fixed. A [move](#moving-them) co
 
 ### Memory and connections
 
-The Catchment's PostgreSQL sets 512 MB aside while it runs, as an App sets aside its memory, and Pond Runs share what's left. Change it with `--memory 1GB`. Its connection limit follows: one connection per 10 MB, from 50 up to 1000. Each App line's role is limited to its share (see [Connections](scaling_apps.md#connections)).
+The Catchment's PostgreSQL sets 512 MB aside while it runs, as an App sets aside its memory, and Pond Runs share what's left. Change it with `--memory 1GB`. Its connection limit follows: one connection per 10 MB, from 50 up to 1000. So does the memory each query may use, which keeps a PostgreSQL as small as 128 MB within its share. Each App line's role is limited to its share (see [Connections](scaling_apps.md#connections)).
 
 ### Reaching it from other machines
 

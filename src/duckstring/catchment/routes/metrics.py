@@ -25,6 +25,8 @@ Metric families (all `duckstring_*`):
                                 : App instances and what scales them (plans/app-scaling.md)
   app_instance_starts_total / app_instance_stops_total: App instances started by place, stopped by reason
   tap_refreshes_total           — Refreshes each Tap's queries sent
+  edge_requests_total / edge_bytes_out_total: requests and bytes an Edge reported serving for each App line
+                                  (plans/edge-apps.md; counted since this Catchment process started)
 """
 
 from __future__ import annotations
@@ -163,6 +165,13 @@ def render_metrics(snap: dict) -> str:
     family("tap_refreshes_total", "counter", "Refreshes sent by queries through a Tap.")
     for t in snap.get("taps", []):
         line("tap_refreshes_total", t["refreshes"], pond=t["name"], major=t["major"], tap=t["tap"])
+
+    family("edge_requests_total", "counter", "Requests an Edge reported serving for an App line.")
+    for e in snap.get("edges", []):
+        line("edge_requests_total", e["requests"], edge=e["edge"], pond=e["name"], major=e["major"])
+    family("edge_bytes_out_total", "counter", "Bytes an Edge reported sending for an App line.")
+    for e in snap.get("edges", []):
+        line("edge_bytes_out_total", e["bytes_out"], edge=e["edge"], pond=e["name"], major=e["major"])
 
     return "\n".join(out) + "\n"
 

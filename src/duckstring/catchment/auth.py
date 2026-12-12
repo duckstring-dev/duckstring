@@ -270,12 +270,56 @@ def _duck_guard():
     return Depends(dep)
 
 
+def _edge_guard():
+    """The routes an Edge calls (plans/edge-apps.md): its own token, the resolved reference the Catchment holds for
+    the Edge named in the path, or a full key. An Edge's token is known nowhere else, so it opens nothing else."""
+
+    def dep(request: Request, name: str) -> None:
+        supplied = _extract_token(request)
+        driver = getattr(request.app.state, "driver", None)
+        if supplied and driver is not None and driver.edge_token_matches(name, supplied):
+            return
+        principal = get_principal(request)
+        if principal.is_duck or principal.tap is not None:
+            raise HTTPException(status_code=403, detail="endpoint not available to this key")
+        if principal.level is None:
+            raise HTTPException(status_code=401, detail="Invalid or missing API key")
+        if principal.level < Level.FULL:
+            raise HTTPException(status_code=403, detail="requires the Edge's token or full access")
+
+    dep._duckstring_level = "edge"  # type: ignore[attr-defined]
+    return Depends(dep)
+
+
+def _share_guard():
+    """A request to a Share (plans/shares.md): the Share's own key, for the Share named in the path, or a
+    demand or full key. A Share's key opens nothing else."""
+
+    def dep(request: Request, share: str) -> None:
+        supplied = _extract_token(request)
+        driver = getattr(request.app.state, "driver", None)
+        if supplied and driver is not None and driver.share_key_matches(share, supplied):
+            return
+        principal = get_principal(request)
+        if principal.is_duck or principal.tap is not None:
+            raise HTTPException(status_code=403, detail="endpoint not available to this key")
+        if principal.level is None:
+            raise HTTPException(status_code=401, detail="Invalid or missing API key")
+        if principal.level < Level.DEMAND:
+            raise HTTPException(status_code=403, detail="requires the Share's key or demand access")
+
+    dep._duckstring_level = "share"  # type: ignore[attr-defined]
+    return Depends(dep)
+
+
 # Ready-made guards: `dependencies=[auth.read]` etc.
 read = _level_guard(Level.READ)
 demand = _level_guard(Level.DEMAND)
 full = _level_guard(Level.FULL)
 read_or_tap = _level_guard(Level.READ, allow_tap=True)  # the query routes: a read key or a Tap's key
 duck = _duck_guard()
+edge = _edge_guard()  # an Edge's report and state routes
+share = _share_guard()  # a request to a Share, with its key
 
 
 def _has_level_guard(dependant) -> bool:

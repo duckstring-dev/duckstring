@@ -501,3 +501,106 @@ def test_a_copied_puddle_on_a_catchment_with_an_s3_data_root(s3_env, tmp_path, m
     finally:
         server.should_exit = True
         thread.join(timeout=5)
+
+
+def test_storage_with_credentials_fetched_from_a_url(s3_env, monkeypatch):
+    """`credentials_url=`: short-lived keys someone else mints (Cloud's Edge Shares). Both halves use them, they are
+    fetched once while they last, again as they run short, and an error names neither the token nor a key."""
+    from datetime import datetime, timedelta, timezone
+    from urllib.parse import quote
+
+    import duckdb
+    import httpx
+
+    from duckstring import storage
+    from duckstring.storage import get_storage
+
+    endpoint, client = s3_env
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.delenv(name)  # nothing ambient: only what the URL hands out
+    monkeypatch.setenv("SHARE_TOKEN", "tok-123")
+    monkeypatch.setattr(storage, "_fetched", {})
+    calls: list[str] = []
+    life = {"s": 3600}
+
+    def post(url, headers=None, timeout=None):
+        calls.append(headers.get("Authorization"))
+        until = datetime.now(timezone.utc) + timedelta(seconds=life["s"])
+        return httpx.Response(200, json={"key_id": _KEY, "secret": _SECRET, "expires_at": until.isoformat()},
+                              request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", post)
+    client.put_object(Bucket=_BUCKET, Key="fetched/a.txt", Body=b"hello")
+    uri = (f"s3://{_BUCKET}/fetched?credentials_url={quote('https://site.example/creds')}"
+           "&credentials_token=${env:SHARE_TOKEN}")
+    store = get_storage(uri)
+    assert store.read_bytes("a.txt") == b"hello"
+    assert store.child("a.txt").exists() and get_storage(uri).exists("a.txt")
+    assert calls == ["Bearer tok-123"]  # once, for every filesystem made while they last
+
+    con = duckdb.connect()
+    store.duckdb_setup(con)
+    con.execute(f"COPY (SELECT 1 AS id) TO '{store.uri('t.parquet')}' (FORMAT PARQUET)")
+    assert con.sql(f"SELECT id FROM read_parquet('{store.uri('t.parquet')}')").fetchall() == [(1,)]
+    assert len(calls) == 1
+
+    storage._fetched.clear()
+    life["s"] = 60  # short-lived: fetched again on each use
+    gen = store.credential_generation()
+    assert store.exists("a.txt") and store.credential_generation() > gen
+    assert len(calls) >= 3
+
+    def refuse(url, headers=None, timeout=None):
+        return httpx.Response(403, json={"detail": "This Share's grant has ended."}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", refuse)
+    storage._fetched.clear()
+    with pytest.raises(RuntimeError) as err:
+        get_storage(uri).exists("a.txt")
+    assert "site.example" in str(err.value) and "grant has ended" in str(err.value)
+    assert "tok-123" not in str(err.value) and _SECRET not in str(err.value)
+
+
+def test_a_copy_between_stores_with_one_credential_stays_on_the_server(s3_env, monkeypatch):
+    """A Share's store and a replica in another bucket, reached with one fetched credential: the copy is an S3
+    CopyObject (no bytes through this process); stores with different credentials go through it."""
+    from urllib.parse import quote
+
+    import httpx
+
+    from duckstring import storage
+    from duckstring.storage import copy_object, get_storage, same_filesystem
+
+    endpoint, client = s3_env
+    try:
+        client.create_bucket(Bucket="replicas")
+    except client.exceptions.BucketAlreadyOwnedByYou:
+        pass
+    monkeypatch.setattr(storage, "_fetched", {})
+    calls: list[str] = []
+
+    def post(url, headers=None, timeout=None):
+        calls.append(url)
+        return httpx.Response(200, json={"key_id": _KEY, "secret": _SECRET}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", post)
+    creds = f"?credentials_url={quote('https://site.example/creds')}&credentials_token=t"
+    store = get_storage(f"s3://{_BUCKET}/shares/s{creds}")
+    replica = get_storage(f"s3://replicas/shares/s{creds}")
+    store.write_bytes(b"part", "p", "m1", "data", "t.parquet")
+    assert same_filesystem(store, replica)
+
+    def no_bytes(*a, **k):
+        raise AssertionError("the copy read the file through this process")
+
+    cls, read = type(store), type(store).read_bytes
+    cls.read_bytes = no_bytes
+    try:
+        copy_object(store, replica, "p", "m1", "data", "t.parquet")
+    finally:
+        cls.read_bytes = read
+    assert client.get_object(Bucket="replicas", Key="shares/s/p/m1/data/t.parquet")["Body"].read() == b"part"
+    assert len(set(calls)) == 1  # one credential reached both stores
+
+    other = get_storage(f"s3://replicas/elsewhere?endpoint={quote(endpoint)}")
+    assert not same_filesystem(store, other)

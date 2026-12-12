@@ -381,3 +381,77 @@ def test_warm_imports_loads_the_roots_filesystem_and_credential_library():
 
     warm_imports(None, "/local/path", "abfss://lake@acct.dfs.core.windows.net/p")
     assert {"asyncio", "adlfs", "azure.identity.aio"} <= set(sys.modules)
+
+
+def test_threads_setting_up_one_duckdb_instance_at_once_all_succeed():
+    # An App's request threads each read through their own cursor of one connection, and a secret belongs to the
+    # DuckDB instance: before the setup was serialised, concurrent first reads failed with a catalog write-write
+    # conflict (masked as "failed to configure DuckDB S3 credentials"), seen at a Cloudflare Edge.
+    import threading
+
+    st = storage.ObjectStorage("s3://bucket/data", {"key_id": "k", "secret": "s", "region": "us-east-1"})
+    con = duckdb.connect()
+    st.duckdb_setup(con)
+    errors: list[Exception] = []
+
+    def setup():
+        cur = con.cursor()
+        try:
+            for _ in range(10):
+                st.duckdb_setup(cur)
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=setup) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+
+
+# ─── credentials fetched from a URL (Shares) ─────────────────────────────────────
+
+
+@pytest.fixture
+def fetched(monkeypatch):
+    """A credentials endpoint answering with ``answer`` (set by the test)."""
+    import httpx
+
+    monkeypatch.setattr(storage, "_fetched", {})
+    answer: dict = {}
+
+    def post(url, headers=None, timeout=None):
+        return httpx.Response(200, json=answer, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", post)
+    return answer
+
+
+_URL = {"credentials_url": "https://site.example/creds", "credentials_token": "t"}
+
+
+def test_a_gs_store_takes_a_fetched_token_on_both_halves(fetched):
+    fetched["token"] = "ya29.fetched"
+    _, sql = duckdb_secret_sql("gs://share-bucket/shares/s", dict(_URL), name="duckstring_data")
+    assert "BEARER_TOKEN 'ya29.fetched'" in sql and "SCOPE 'gs://share-bucket'" in sql
+    pytest.importorskip("gcsfs")
+    fs = get_storage("gs://share-bucket/shares/s?credentials_url=https%3A%2F%2Fsite.example%2Fcreds"
+                     "&credentials_token=t").fs
+    assert fs.credentials.credentials.token == "ya29.fetched"
+
+
+def test_an_azure_store_takes_a_fetched_sas_on_both_halves(fetched):
+    fetched["sas"] = "?sv=2024&sig=abc"
+    _, sql = duckdb_secret_sql("az://lake/shares/s", dict(_URL, account_name="acct"), name="duckstring_data")
+    assert "CONNECTION_STRING 'AccountName=acct;SharedAccessSignature=sv=2024&sig=abc'" in sql
+    pytest.importorskip("adlfs")
+    fs = get_storage("az://lake/shares/s?account_name=acct&credentials_url=https%3A%2F%2Fsite.example%2Fcreds"
+                     "&credentials_token=t").fs
+    assert "sig=abc" in (fs.sas_token or "")
+
+
+def test_a_fetched_answer_without_the_stores_credential_is_refused(fetched):
+    fetched["key_id"], fetched["secret"] = "k", "s"  # S3 keys, asked for a GCS token
+    with pytest.raises(RuntimeError, match=r"site.example answered without storage credentials \(token\)"):
+        duckdb_secret_sql("gs://b/p", dict(_URL), name="x")

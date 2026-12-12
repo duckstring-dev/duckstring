@@ -1,0 +1,284 @@
+<!doctype html>
+<!-- Duckstring's loading page, shown while an App's instance starts (app_proxy.py).
+     Placeholders: {{name}} {{title}} {{subtitle}} {{progress}} {{base}}, filled HTML-escaped. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<noscript><meta http-equiv="refresh" content="10"></noscript>
+<title>{{name}} · Starting</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    min-height: 100dvh;
+    background: #0b0d10;
+    color: #f4f4f5;
+    font: 15px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    display: grid;
+    place-items: center;
+    padding: 20px;
+  }
+  main {
+    width: 100%;
+    max-width: 600px;
+    text-align: center;
+  }
+  .label {
+    font-size: 12px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #71717a;
+    margin-bottom: 4px;
+  }
+  svg#stage {
+    display: block;
+    width: 100%;
+    height: auto;
+    user-select: none;
+  }
+  h1 {
+    margin: -6px 0 0;
+    font-size: 18px;
+    font-weight: 500;
+    color: #f4f4f5;
+  }
+  p.sub {
+    margin: 6px auto 0;
+    max-width: 32rem;
+    font-size: 14px;
+    color: #a1a1aa;
+  }
+  p.sub:empty { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <div class="label">{{name}}</div>
+  <svg id="stage" viewBox="0 0 640 230" role="img" aria-label="Starting {{name}}">
+    <defs>
+      <g id="ds-duck">
+        <path transform="translate(-770, -608)" d="m 625.10173,450.30122 c 0,0 89.76697,43.97942 158.91473,25.5814 -68.93175,-80.0543 81.80496,-152.78193 107.36434,-46.89923 12.4031,6.20155 24.39233,9.70105 38.37209,8.91473 8.70119,-0.48942 6.70577,6.05045 5.96342,8.96727 -1.11894,4.39655 -14.49055,35.21878 -68.75412,33.28079 112.74829,94.41743 -47.29354,219.61874 -202.81326,55.43619 5.29343,14.89947 57.44811,70.88418 119.61668,83.37958 -171.03534,1.4695 -191.96063,-90.99579 -168.92149,-166.73934 4.89968,-6.23728 10.25761,-1.92139 10.25761,-1.92139 z" />
+      </g>
+      <linearGradient id="string-fade" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#f9f8f9" stop-opacity="0" />
+        <stop offset="10%" stop-color="#f9f8f9" stop-opacity="0.95" />
+        <stop offset="90%" stop-color="#f9f8f9" stop-opacity="0.95" />
+        <stop offset="100%" stop-color="#f9f8f9" stop-opacity="0" />
+      </linearGradient>
+      <linearGradient id="echo-fade" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#f9f8f9" stop-opacity="0" />
+        <stop offset="16%" stop-color="#f9f8f9" stop-opacity="0.28" />
+        <stop offset="84%" stop-color="#f9f8f9" stop-opacity="0.28" />
+        <stop offset="100%" stop-color="#f9f8f9" stop-opacity="0" />
+      </linearGradient>
+      <linearGradient id="water-glow" x1="0%" y1="0%" x2="0%" y2="100%">
+        <stop offset="0%" stop-color="#06c4e6" stop-opacity="0.14" />
+        <stop offset="100%" stop-color="#06c4e6" stop-opacity="0" />
+      </linearGradient>
+      <filter id="soft-glow" x="-15%" y="-30%" width="130%" height="160%">
+        <feGaussianBlur stdDeviation="2.2" result="blur" />
+        <feMerge>
+          <feMergeNode in="blur" />
+          <feMergeNode in="SourceGraphic" />
+        </feMerge>
+      </filter>
+    </defs>
+    <path id="water-fill" fill="url(#water-glow)" />
+    <path id="echo-wave" fill="none" stroke="url(#echo-fade)" stroke-width="1.6" stroke-linecap="round" />
+    <g id="ducks"></g>
+    <path id="main-wave" fill="none" stroke="url(#string-fade)" stroke-width="2.6" stroke-linecap="round" filter="url(#soft-glow)" />
+    <g id="spray" fill="#f9f8f9"></g>
+  </svg>
+  <h1 id="stage-title">{{title}}</h1>
+  <p id="stage-sub" class="sub">{{subtitle}}</p>
+</main>
+<script>
+(() => {
+  // The App's own status route, below its base path wherever the Catchment is hosted.
+  const BASE = location.pathname.match(/^(.*?\/apps\/[^/]+\/v\d+\/)/);
+  const POLL = (BASE ? BASE[1] : "{{base}}/") + "_duckstring/starting";
+  const NS = "http://www.w3.org/2000/svg";
+  const W = 640, BASE_Y = 138, SAMPLES = 96, DUCK_COUNT = 5;
+  const mainWave = document.getElementById("main-wave");
+  const echoWave = document.getElementById("echo-wave");
+  const waterFill = document.getElementById("water-fill");
+  const ducksEl = document.getElementById("ducks");
+  const sprayEl = document.getElementById("spray");
+  const titleEl = document.getElementById("stage-title");
+  const subEl = document.getElementById("stage-sub");
+
+  let targetProgress = {{progress}};
+  let stageCeiling = Math.min(0.32, Math.max(targetProgress + 0.18, 0.32));
+  let calm = {{progress}};
+  let phase = 0;
+  let reloading = false;
+  let lastTs = performance.now();
+
+  const span = 360, startX = (W - span) / 2;
+  const ducks = [];
+  for (let i = 0; i < DUCK_COUNT; i++) {
+    const frac = i / (DUCK_COUNT - 1);
+    const isLead = i === DUCK_COUNT - 1;
+    const jitter = (i % 2 === 0 ? -1 : 1) * (isLead ? 0 : 7);
+    const homeX = startX + frac * span + jitter;
+    const scale = isLead ? 0.145 : 0.095 + ((i * 37) % 10) * 0.0028;
+    const opacity = isLead ? 1.0 : 0.78 + frac * 0.16;
+
+    const g = document.createElementNS(NS, "g");
+    const u = document.createElementNS(NS, "use");
+    u.setAttribute("href", "#ds-duck");
+    u.setAttribute("fill", "#06c4e6");
+    u.setAttribute("opacity", opacity.toFixed(2));
+    g.appendChild(u);
+
+    const glint = document.createElementNS(NS, "ellipse");
+    glint.setAttribute("cx", "0");
+    glint.setAttribute("cy", "1");
+    glint.setAttribute("rx", String(Math.round(scale * 135)));
+    glint.setAttribute("ry", "1.4");
+    glint.setAttribute("fill", "#f9f8f9");
+    glint.setAttribute("opacity", "0.55");
+    g.appendChild(glint);
+
+    ducksEl.appendChild(g);
+    ducks.push({ el: g, homeX, scale, bobPhase: i * 1.35, y: BASE_Y, vy: 0, angle: 0, vAngle: 0 });
+  }
+
+  const sprayDots = [];
+  for (let i = 0; i < 14; i++) {
+    const c = document.createElementNS(NS, "circle");
+    c.setAttribute("r", (1.1 + (i % 3) * 0.55).toFixed(2));
+    sprayEl.appendChild(c);
+    sprayDots.push({ el: c, x: 70 + (i / 13) * (W - 140), seed: i * 2.17 });
+  }
+
+  function waveY(x, t, c) {
+    const turb = Math.pow(1 - c, 1.55);
+    const swell = Math.pow(1 - c, 1.15);
+    const nx = x / W;
+    const edge = Math.sin(Math.PI * Math.min(1, Math.max(0, nx)));
+    const env = 0.25 + 0.75 * Math.pow(edge, 0.65);
+    const primary = (2.2 + 21 * swell) * Math.sin(nx * Math.PI * 3.1 - t * 1.9);
+    const mid = (13.5 * turb) * Math.sin(nx * Math.PI * 5.8 + t * 2.85 + 0.9);
+    const chop = (6.8 * turb * turb) * Math.sin(nx * Math.PI * 10.5 - t * 4.4 + 2.1);
+    return BASE_Y + env * (primary + mid + chop);
+  }
+
+  function echoY(x, t, c) {
+    const turb = Math.pow(1 - c, 1.45);
+    const nx = x / W;
+    const edge = Math.sin(Math.PI * Math.min(1, Math.max(0, nx)));
+    const env = 0.25 + 0.75 * Math.pow(edge, 0.65);
+    const offset = 6 + 9 * turb;
+    const w1 = (1.6 + 15 * turb) * Math.sin(nx * Math.PI * 2.9 - t * 1.55 - 0.7);
+    const w2 = (8.5 * turb * turb) * Math.sin(nx * Math.PI * 6.4 + t * 3.1);
+    return BASE_Y + offset + env * (w1 + w2);
+  }
+
+  function frame(now) {
+    const dt = Math.min(0.05, (now - lastTs) / 1000);
+    lastTs = now;
+
+    // Drift gently upward within the current stage so the water visibly settles while waiting
+    if (!reloading && targetProgress < stageCeiling) {
+      targetProgress = Math.min(stageCeiling, targetProgress + dt * 0.006);
+    }
+    const rate = reloading ? 4.2 : 1.6;
+    calm += (targetProgress - calm) * Math.min(1, dt * rate);
+    const turb = Math.max(0, 1 - calm);
+
+    const speed = 0.65 + 1.45 * Math.pow(turb, 1.2);
+    phase += dt * speed;
+
+    let mainD = "", echoD = "", fillD = "";
+    for (let i = 0; i <= SAMPLES; i++) {
+      const x = (i / SAMPLES) * W;
+      const y = waveY(x, phase, calm);
+      const ey = echoY(x, phase, calm);
+      const cmd = i === 0 ? "M" : "L";
+      mainD += cmd + x.toFixed(1) + "," + y.toFixed(1) + " ";
+      echoD += cmd + x.toFixed(1) + "," + ey.toFixed(1) + " ";
+      fillD += cmd + x.toFixed(1) + "," + y.toFixed(1) + " ";
+    }
+    fillD += "L" + W + ",230 L0,230 Z";
+    mainWave.setAttribute("d", mainD);
+    echoWave.setAttribute("d", echoD);
+    waterFill.setAttribute("d", fillD);
+    echoWave.setAttribute("opacity", (0.18 + 0.72 * turb).toFixed(2));
+
+    for (const d of ducks) {
+      const surgeX = Math.sin(phase * 1.4 + d.bobPhase) * (9 * Math.pow(turb, 1.4));
+      const x = d.homeX + surgeX;
+      const yTarget = waveY(x, phase, calm) + Math.sin(phase * 2.6 + d.bobPhase) * (3.2 * turb * turb);
+      const dx = 8;
+      const dy = waveY(x + dx, phase, calm) - waveY(x - dx, phase, calm);
+      const rawAngle = (Math.atan2(dy, dx * 2) * 180) / Math.PI;
+      const pitchTarget = Math.max(-28, Math.min(28, rawAngle * (0.75 + 0.45 * turb)));
+
+      d.vy += ((yTarget - d.y) * 38 - d.vy * 7.8) * dt;
+      d.y += d.vy * dt;
+      d.vAngle += ((pitchTarget - d.angle) * 28 - d.vAngle * 6.5) * dt;
+      d.angle += d.vAngle * dt;
+      d.el.setAttribute("transform", "translate(" + x.toFixed(1) + "," + d.y.toFixed(1) + ") rotate(" + d.angle.toFixed(1) + ") scale(" + d.scale.toFixed(3) + ")");
+    }
+
+    const sprayStrength = Math.max(0, 1 - calm * 1.85);
+    for (const s of sprayDots) {
+      if (sprayStrength <= 0.01) {
+        s.el.setAttribute("opacity", "0");
+        continue;
+      }
+      const cycle = (phase * 1.35 + s.seed) % (Math.PI * 2);
+      const arc = Math.max(0, Math.sin(cycle));
+      const sx = s.x + Math.cos(cycle * 0.7 + s.seed) * 14 * sprayStrength;
+      const sy = waveY(s.x, phase, calm) - 6 - arc * 26 * sprayStrength;
+      s.el.setAttribute("cx", sx.toFixed(1));
+      s.el.setAttribute("cy", sy.toFixed(1));
+      s.el.setAttribute("opacity", (arc * 0.55 * sprayStrength).toFixed(2));
+    }
+
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  async function poll() {
+    if (reloading) return;
+    try {
+      const res = await fetch(POLL, { cache: "no-store" });
+      if (res.status === 401 || res.status === 403) {
+        location.reload();
+        return;
+      }
+      const ct = res.headers.get("content-type") || "";
+      if (ct.includes("application/json")) {
+        const data = await res.json();
+        if (typeof data.progress === "number") {
+          targetProgress = Math.max(targetProgress, Math.min(1, data.progress));
+        }
+        if (typeof data.ceiling === "number") {
+          stageCeiling = Math.max(stageCeiling, Math.min(1, data.ceiling));
+        }
+        if (data.title) titleEl.textContent = data.title;
+        if (typeof data.sub === "string") subEl.textContent = data.sub;
+        if (data.ready) {
+          reloading = true;
+          targetProgress = 1;
+          stageCeiling = 1;
+          setTimeout(() => location.reload(), 750);
+          return;
+        }
+      }
+    } catch {
+      // Transient network hiccup; keep animating and retry
+    }
+    setTimeout(poll, 1000);
+  }
+  setTimeout(poll, 500);
+})();
+</script>
+</body>
+</html>

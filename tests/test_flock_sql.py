@@ -242,6 +242,21 @@ def test_integer_division_by_zero_raises_on_starrocks_only_where_duckdb_does(pon
     assert ("ASSERT_TRUE" in sql) is raises and " DIV " in sql
 
 
+@pytest.mark.parametrize("engine", ["starrocks", "databricks", "bigquery"])
+def test_dayofweek_is_shifted_to_duckdbs_sunday_zero_once(pond, engine):
+    # sqlglot 30.40 began shifting DuckDB's dayofweek itself; with the engines' own shift too, every day was one off.
+    import importlib
+    import re
+
+    from trickle.builder import ComprehensiveJob
+
+    profile = importlib.import_module(f"duckstring.flock.engines.{engine}").PROFILE
+    job = ComprehensiveJob(_o(pond).select("s0.order_id, dayofweek(CAST(s0.placed AS DATE)) AS dow"), ("order_id",))
+    sql = translate.translate(job, profile, ()).sql
+    assert len(re.findall(r"DAYOFWEEK", sql, re.I)) == 1, sql
+    assert len(re.findall(r"-\s*1\b", sql)) == 1, sql
+
+
 def test_time_zone_dependent_functions_need_a_utc_duck(pond):
     pond.con.execute("SET TimeZone = 'Australia/Melbourne'")
     assert "time zone" in _reason(pond, lambda p: _o(p).select("s0.order_id, extract(hour FROM s0.placed) AS h"))

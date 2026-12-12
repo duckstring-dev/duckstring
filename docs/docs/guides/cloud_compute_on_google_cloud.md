@@ -181,6 +181,7 @@ duckstring duck set sales --duck heavy
 | `DUCKSTRING_GCE_ASSIGN_PUBLIC_IP` | `true` | Give each VM an external IP for outbound access. |
 | `DUCKSTRING_GCE_PIP_SPEC` | `duckstring[gcp]==<version>` | What the VM installs. |
 | `DUCKSTRING_GCE_DISK_GB` | `20` | Boot disk size. |
+| `DUCKSTRING_GCE_SPOT` | `false` | Run VMs as Spot VMs (see [Spot capacity](#spot-capacity)). |
 
 Without an instance type, a VM is an `e2-standard-2`.
 
@@ -189,6 +190,18 @@ A VM downloads uv, Python and Duckstring when it boots. The project's default ne
 :::
 
 A stopped Compute Engine VM no longer bills for its CPU, but its disk is still billed. The Catchment therefore deletes a Duck's VM, with its disk, once the Duck has finished. After a restart, its first VM launch deletes any of its VMs it finds stopped, and when the Catchment shuts down it deletes the VMs it started.
+
+### Spot capacity
+
+Spot VMs cost a fraction of standard ones, and Compute Engine can take one back at 30 seconds' notice. Set `DUCKSTRING_GCE_SPOT=true` to run Compute Engine Ducks as Spot VMs, or set Spot on one pool in the web UI's compute settings, which overrides the environment. A Spot VM stops when it's taken back, so the preemption stays on record.
+
+When a Duck on a Spot VM goes quiet, the Catchment looks for a preemption of its VM in the zone's operations. If it finds one, it deletes the VM, starts a new one, and runs the interrupted Runs again, reading the same Source data as before. This doesn't count against the Pond's retry budget. A Run preempted five times fails as a lost Duck.
+
+A Pool's machine can be Spot too, and when it is taken back every Duck on it is treated the same way.
+
+An App that keeps a state directory (`[app] state = "local"`) doesn't start instances on Spot capacity, because its state is saved only when an instance stops.
+
+Spot VMs have been tested against a simulated Compute Engine API only, not a real project.
 
 ## Running the Catchment on Cloud Run
 
@@ -292,7 +305,7 @@ Duck VMs have no inbound access. Don't open SSH to them: a Duck holds credential
 Duckstring itself costs nothing; you pay Google Cloud for:
 
 - the Catchment's machine or Cloud Run service, which runs continuously (with CPU always allocated) and is most of a small deployment's cost;
-- Ducks, per run, since each is stopped when its Pond goes idle (a Pond with a recurring Refresh keeps its Duck warm, and a Duck that loses its Catchment stops itself after an hour idle; see `DUCKSTRING_DUCK_ORPHAN_MINUTES`);
+- Ducks, per run, since each is stopped 30 seconds after its Pond goes idle (a pool's machine after the pool's idle timeout, and a Duck that loses its Catchment stops itself after an hour idle; see `DUCKSTRING_DUCK_ORPHAN_MINUTES`);
 - Artifact Registry storage for the image;
 - BigQuery, for the data each Flock job processes, only when the Flock uses it;
 - Cloud Storage storage and operations.

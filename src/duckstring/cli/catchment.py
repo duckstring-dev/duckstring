@@ -403,8 +403,11 @@ def settings(
     data_root: Optional[str] = typer.Option(
         None, "--data-root", help="Set where published tables are stored: s3://, gs://, az://, abfss:// or a "
                                   "shared path."),
+    share_store: Optional[str] = typer.Option(
+        None, "--share-store", help="Set where Shares live by default: a Share made without --store is kept at "
+                                    "this URI followed by /SHARE. An empty value removes it."),
 ) -> None:
-    """Show the Catchment's cloud configuration, or set where published tables are stored.
+    """Show the Catchment's cloud configuration, or set where published tables are stored and where Shares live.
 
     The data root can only be changed before any Pond has published data. Its scheme picks the Catchment's
     cloud (s3:// AWS, az:// or abfss:// Azure, gs:// Google Cloud), and cloud compute is enabled once that
@@ -417,6 +420,9 @@ def settings(
     if data_root is not None:
         _http.put(f"{cfg['url']}/api/catchment/settings", auth=cfg, json={"data_root": data_root})
         typer.echo(f"Data root set to {data_root}.")
+    if share_store is not None:
+        _http.put(f"{cfg['url']}/api/catchment/share-store", auth=cfg, json={"share_store": share_store})
+        typer.echo(f"Share store set to {share_store}." if share_store else "Share store removed.")
     got = _http.get(f"{cfg['url']}/api/catchment/settings", auth=cfg).json()
     title = got.get("provider_title")
     typer.echo(f"data root:  {got.get('data_root') or '(local)'}")
@@ -432,6 +438,7 @@ def settings(
     else:
         reason = f"  (needs {title} credentials)"
     typer.echo(f"compute:    {'enabled' if got.get('cloud_enabled') else 'disabled'}{reason}")
+    typer.echo(f"shares:     {got.get('share_store') or '(no share store: each Share names its --store)'}")
     if got.get("has_data"):
         typer.echo("note:       the data root is now set-once (the Catchment has published data).")
 
@@ -451,7 +458,9 @@ def records(
     listen: Optional[str] = typer.Option(
         None, "--listen", help="A managed PostgreSQL's listen address (127.0.0.1 unless something on another "
                                "machine needs it; beyond this machine connections must use TLS)."),
-    host: Optional[str] = typer.Option(None, "--host", help="The address another machine reaches it at."),
+    host: Optional[str] = typer.Option(
+        None, "--host", help="The address another machine reaches it at (for an external PostgreSQL too, when "
+                             "other machines reach it at another address than the Catchment does)."),
     tls_cert: Optional[str] = typer.Option(
         None, "--tls-cert", help="A certificate to serve TLS with (a path on the Catchment's machine); without one a "
                                  "self-signed certificate is made."),

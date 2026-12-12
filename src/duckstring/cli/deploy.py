@@ -75,6 +75,7 @@ def _deploy_one(
     git: Optional[str],
     yes: bool,
     force: bool = False,
+    edge_retry: bool = False,
 ) -> bool:
     """Deploy a single pond directory. Returns True on success, False if skipped."""
     from . import _http
@@ -161,7 +162,7 @@ def _deploy_one(
         resp = _http.post(
             f"{url}/api/deploy", auth=cfg,
             json={"name": name, "version": version, "type": pond_type, "git_ref": git, "repo_url": repo_url,
-                  "force": force, "replace_puddle": puddle is not None},
+                  "force": force, "replace_puddle": puddle is not None, "edge_retry": edge_retry},
             timeout=_DEPLOY_TIMEOUT_S,
         )
     else:
@@ -172,14 +173,41 @@ def _deploy_one(
             f"{url}/api/deploy", auth=cfg,
             files={"pond": ("pond.zip", archive, "application/zip")},
             data={"name": name, "version": version, "type": pond_type, **({"force": "true"} if force else {}),
-                  **({"replace_puddle": "true"} if puddle is not None else {})},
+                  **({"replace_puddle": "true"} if puddle is not None else {}),
+                  **({"edge_retry": "true"} if edge_retry else {})},
             timeout=_DEPLOY_TIMEOUT_S,
         )
 
     console.print(f"[green]Deployed[/green] [bold]{name}@{version}[/bold] to [bold]{catchment_name}[/bold].")
     _print_compat(console, resp)
+    _print_secrets(console, resp)
+    _print_edges(console, resp)
     _print_puddles_read(console, url, cfg, info)
     return True
+
+
+def _print_edges(console, resp) -> None:
+    """Where an App's build went: each Edge, with the build now current there or why it isn't yet."""
+    try:
+        edges = resp.json().get("edges") or {}
+    except Exception:  # noqa: BLE001 - an older Catchment, or no body
+        return
+    for edge, outcome in edges.items():
+        if outcome.startswith(("retrying", "not defined")):
+            console.print(f"[yellow]Edge {edge}: {outcome}[/yellow]")
+        else:
+            console.print(f"[dim]Edge {edge}: build {outcome}[/dim]")
+
+
+def _print_secrets(console, resp) -> None:
+    """Secrets the Pond declares that the Catchment has nowhere: a Ripple reading one fails until it is set."""
+    try:
+        missing = resp.json().get("secrets_missing") or []
+    except Exception:  # noqa: BLE001 - an older Catchment, or no body
+        return
+    if missing:
+        console.print(f"[yellow]Not set on the Catchment: {', '.join(missing)}[/yellow] "
+                      "[dim](duckstring secret set NAME)[/dim]")
 
 
 def _print_compat(console, resp) -> None:
@@ -233,6 +261,8 @@ def deploy(
     all_ponds: bool = typer.Option(False, "--all", help="Deploy all Ponds found in subdirectories of the current directory."),
     dry_run: bool = typer.Option(False, "--dry-run", help="List the files a deploy would upload, and upload nothing."),
     force: bool = typer.Option(False, "--force", help="Replace the version a major line is running, in place."),
+    edge_retry: bool = typer.Option(False, "--edge-retry", help="For an App on an Edge: deploy even if publishing to "
+                                                                "the Edge fails, and retry that in the background."),
     wait: bool = typer.Option(False, "--wait", help="Wait until the new version has completed a Run (something must "
                                                     "ask for one), then exit as for refresh now --wait."),
     timeout: Optional[str] = typer.Option(None, "--timeout", help="With --wait: how long to wait, e.g. 10m or 2h."),
@@ -243,6 +273,9 @@ def deploy(
     alongside the existing ones. Redeploying the version a line is running is refused without --force,
     except for an App, whose running instance is replaced. Files matched by .pondignore (or its defaults:
     puddles/, .env, hidden directories, caches) aren't uploaded; --dry-run lists what would be.
+
+    On a Catchment with Edges, an App is published to each as part of the deploy: its static files, its code and
+    its environment. If that fails, so does the deploy, unless --edge-retry is given.
     """
     from rich.console import Console
 
@@ -276,7 +309,7 @@ def deploy(
         if all_ponds:
             console.rule(pond_dir.name)
         waiter = _version_waiter(cfg, pond_dir) if wait else None
-        if _deploy_one(console, pond_dir, url, cfg, catchment_name, git, yes, force) and waiter is not None:
+        if _deploy_one(console, pond_dir, url, cfg, catchment_name, git, yes, force, edge_retry) and waiter is not None:
             deployed.append(waiter)
     if deployed:
         from .wait import parse_timeout

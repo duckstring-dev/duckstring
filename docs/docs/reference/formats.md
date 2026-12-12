@@ -81,9 +81,12 @@ Credentials and options are query parameters on the URI. Ducks read the data roo
 | `secret` | Secret access key. |
 | `region` | Region. Defaults to `AWS_REGION` or `AWS_DEFAULT_REGION`. |
 | `endpoint` | An S3-compatible endpoint such as `http://minio:9000`, using path-style addressing. Also settable as `DUCKSTRING_S3_ENDPOINT`. |
+| `credentials_url` | An HTTPS address, URL-encoded, that hands out short-lived keys in place of `key_id` and `secret` (see [Credentials from a URL](#credentials-from-a-url)). |
+| `credentials_token` | A bearer token sent to `credentials_url`, as a reference. |
 
 ```text
 s3://my-lake/duckstring?region=eu-west-2&key_id=${env:AWS_KEY}&secret=${env:AWS_SECRET}
+s3://shared/shares/open?credentials_url=https%3A%2F%2Fkeys.example.com%2Fopen&credentials_token=${secret:OPEN_TOKEN}
 ```
 
 ### Google Cloud Storage
@@ -93,6 +96,7 @@ s3://my-lake/duckstring?region=eu-west-2&key_id=${env:AWS_KEY}&secret=${env:AWS_
 | `credentials` | A service-account key: the path to its JSON file, or the JSON itself as a reference. Without it, Google's application default credentials are used: `GOOGLE_APPLICATION_CREDENTIALS`, the service account attached to the machine, or a `gcloud auth application-default login`. `anon` reads a public bucket without credentials. |
 | `key_id`, `secret` | HMAC keys. They cover reading and writing tables, but listing and small files still need Google credentials, so a data root can't use HMAC keys alone. |
 | `endpoint` | Another endpoint, such as an emulator. |
+| `credentials_url`, `credentials_token` | Short-lived access tokens from a URL, in place of the others (see [Credentials from a URL](#credentials-from-a-url)). |
 
 DuckDB reads and writes with an access token made from the Google credentials, which is renewed while less than 40 minutes of its hour remain.
 
@@ -110,6 +114,7 @@ gs://my-lake/duckstring?credentials=/etc/duckstring/gcs-key.json
 | `account_key` | An account key. Defaults to `AZURE_STORAGE_ACCOUNT_KEY`. |
 | `sas_token` | A shared access signature. Defaults to `AZURE_STORAGE_SAS_TOKEN`. |
 | `tenant_id`, `client_id`, `client_secret` | A service principal. Default to `AZURE_STORAGE_TENANT_ID`, `AZURE_STORAGE_CLIENT_ID` and `AZURE_STORAGE_CLIENT_SECRET`. |
+| `credentials_url`, `credentials_token` | Short-lived shared access signatures from a URL, used before the others (see [Credentials from a URL](#credentials-from-a-url)). |
 
 The first credential that is set is used, in the order of the table. With none, the Azure default credential chain is used: the `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET` variables, workload identity, a managed identity, or the Azure CLI's login.
 
@@ -117,6 +122,18 @@ The first credential that is set is used, in the order of the table. With none, 
 abfss://lake@acmedata.dfs.core.windows.net/duckstring
 az://lake/duckstring?account_name=acmedata&account_key=${env:AZURE_KEY}
 ```
+
+### Credentials from a URL
+
+A store reached with credentials someone else mints, such as a [Share](cli/catchment.md#shares) another organisation grants access to, takes `credentials_url` (an HTTPS address, URL-encoded) and `credentials_token` (a bearer token for it, as a reference). The address is sent a `POST` and answers with JSON holding the store's credentials and optionally `expires_at` (ISO 8601):
+
+| Store | Credentials |
+|---|---|
+| S3 | `key_id`, `secret`, and optionally `session_token`. |
+| Google Cloud Storage | `token`: an OAuth access token. |
+| Azure | `sas`: a shared access signature. |
+
+They are fetched again once less than 10 minutes of their life remain, or every 15 minutes without an `expires_at`. Stores naming the same address and token share one answer, so a credential covering two buckets lets a copy between them run on the storage service.
 
 ## Destination URIs
 
@@ -246,3 +263,158 @@ Sends an email to each comma-separated address.
 | `user` | `DUCKSTRING_SMTP_USER` | SMTP username. |
 | `password` | `DUCKSTRING_SMTP_PASSWORD` | SMTP password. |
 | `tls` | `DUCKSTRING_SMTP_TLS`, else on | STARTTLS. `0`, `false` or `no` turns it off. |
+
+## Edge storage
+
+What a Catchment writes to an [Edge](cli/edge.md)'s storage when it publishes an App, for whatever serves the Edge. Paths are relative to the storage URI given to `edge add`.
+
+```text
+apps/{name}/m{major}/
+  current.json                  the line's manifest, the only file that changes
+  builds/{version}-{hash}/
+    manifest.json
+    code.tar.gz                 the App's deployed files
+    static/...                  the [app] static directory, file for file
+    static.json                 an index of static/
+  sources/{source}/m{major}/data/   each Source's published tables, on an Edge with compute
+  freshness.json                the freshness of those copies, on an Edge with compute
+shares/{share}/                 an Edge Share's second copy, kept by the sharing Catchment (see Shares)
+envs/{key}.tar.gz               Python environments, shared by Apps with the same lock
+images/{version}/packages.txt   what the Edge's image installs, for a Duckstring version
+```
+
+Each deploy of an App is a build, named by its version and a hash of its contents, so a redeploy of the same version makes a new build. Nothing in a build or in `envs/` is rewritten once written, so it can be cached indefinitely. A reader resolves a line through `current.json`, which is written after everything it names. The build before the current one, and any published in the last hour, are kept for requests and instances still using them; older builds are removed at the next publish.
+
+`manifest.json` and `current.json` are JSON objects. `current.json` is a copy of the current build's manifest, plus `deployed_at`.
+
+| Key | Description |
+|---|---|
+| `format` | `1`. |
+| `name`, `major`, `version` | The App line and the version deployed. |
+| `build` | The build's name, as in its folder. |
+| `published_at` | When the build was published, as a UTC ISO 8601 time. |
+| `duckstring`, `trickle` | The versions of Duckstring and its Trickle engine the Catchment runs, which the image must match. |
+| `python`, `platform` | The Edge's Python and platform the environment was built for. |
+| `code` | The path of `code.tar.gz`. |
+| `env` | The path of the App's environment in `envs/`, or `null` for an App without a `pyproject.toml`, which runs on the image's own environment. |
+| `static`, `static_index` | The paths of the static folder and `static.json`, or `null` without `[app] static`. |
+| `path` | The App's base path, `/apps/{name}/v{major}`. |
+| `app` | The App's `[app]` settings: `command`, `health`, `splash`, `strip_path`, `idle_timeout_s`, `memory`, `state`, `records`, `media`, `instances`, `min_instances`, `concurrency` and `stop_grace_s`. |
+| `sources` | The App's Sources, as `{name: major}`. |
+| `data`, `freshness` | The paths of `sources/` and `freshness.json`. |
+
+`static.json` maps each file's path below `static/` to its `size` in bytes, `sha256` (usable as an ETag) and `type` (a media type guessed from its extension). A directory's path is answered with its `index.html`, as the Catchment does.
+
+An environment holds the packages the App's `uv.lock` installs, with Duckstring, built for the Edge's platform and meant to be put first on `PYTHONPATH` over the image's own environment. When `images/{version}/packages.txt` exists for the Catchment's Duckstring version, the packages it lists at the same version are left out. The official image writes this list at `/opt/duckstring/packages.txt`; an Edge's operator copies it into Edge storage.
+
+An instance starts from Edge storage alone, on an image with the Catchment's version of Duckstring (the official image has it):
+
+```bash
+python -m duckstring.edge.boot STORAGE NAME@MAJOR [--build BUILD] [--dir DIR] [--port PORT] [--status-port PORT]
+                              [--catchment URL --edge NAME] [--follow [SECONDS]]
+```
+
+`STORAGE` is the storage URI, a directory or an `https://` URL that serves the storage's files. It unpacks the App's code and environment under `--dir` (default `/tmp/duckstring-app`), sets `PORT` (default `$PORT`, else `8080`), `DUCKSTRING_APP_PATH` and `DUCKSTRING_APP`, and runs `[app] command` in the code's directory. The Edge passes a line's `env` (below) as the boot's environment; a `DUCKSTRING_RECORDS_CA` in it is written to a file the Records URL names.
+
+Started from a storage URI or a directory, the App's [`duckstring.app.pond()`](python/app.md) reads its Sources from `sources/`. Each Parquet file it reads is fetched whole, once, into a cache on the instance's disk (`DUCKSTRING_EDGE_CACHE`, at most `DUCKSTRING_EDGE_CACHE_BYTES`; see [Environment Variables](environment.md#apps)), and `freshness()` reads `freshness.json`. Started from an `https://` URL, the App has no access to its Sources.
+
+While it unpacks the code, the boot lists `sources/` once and fetches every Parquet file and `_trickle.json` into the cache in parallel, newest file names first up to the cache's size, so the App's port opens with its data on disk. It writes the listing and the `_trickle.json` files to `.snapshot.json` in the cache, and for 60 seconds after the listing the App reads them from there, without a request to the storage. A failed fetch only delays the data: the App then fetches each file when it first reads it.
+
+With `--catchment` and `--edge`, for an Edge added with `--compute external`, the boot fetches the Edge's state from the Catchment (`GET /api/edges/{name}/state`, below), with the Edge's token from `DUCKSTRING_EDGE_TOKEN`, and starts the build the line's entry names, with its `env`. It stops with the reason when the line isn't in the state, has an `error`, or is `stopped`. The token isn't passed on to the App.
+
+With `--follow`, the boot runs the App as its child instead of replacing itself with it, and every `SECONDS` (default 30) checks for a change: with `--catchment`, the line's `build`, `restart` and `state`, else `current.json`. A new build is unpacked under `builds/` in `--dir` while the App runs, then the App is stopped (`SIGTERM` to its process group, `SIGKILL` after its `stop_grace`) and the new build started. A `stopped` line's App is stopped until the line runs again. A check that fails keeps the running build. The boot exits when the App exits, with its code, and stops the App on `SIGTERM`.
+
+With `--status-port`, the boot answers `GET /` on that port until it starts the App, with `{"code": true|false, "data": {"done": bytes, "total": bytes} | null}`: whether the code and environment are unpacked, and the data fetched so far (`null` until the listing is in, and for an App with no Sources). An Edge can show it on a loading page.
+
+### Sources at an Edge
+
+For an App whose Edge has compute, the Catchment keeps a copy of each Source's published tables in `sources/{source}/m{major}/data/`, laid out as on a [data root](#data-root-uris). The copy is brought up to date after every Run of the Source, whatever asked for it, so the App reads the newest data as it would on the Catchment. A [Refresh](cli/refresh.md) of the App, or a request reaching one of its [Taps](../guides/serving_apps_with_taps.md), still asks the Source for fresher data. Only files the copy lacks are sent, and the Source's `_trickle.json` is written last, so a reader never sees part of a Run. A file the Source no longer has is removed from the copy 15 minutes after it went, since a request at the Edge may still be reading it.
+
+`freshness.json` is written after each update:
+
+| Key | Description |
+|---|---|
+| `freshness` | The App's freshness at the Edge: the oldest of its copies', or `null` until every copy has data. |
+| `sources` | Each Source's freshness as copied, by name. |
+| `changed` | When each Source's data last changed, as copied. |
+
+Times are UTC ISO 8601.
+
+### Edge compute
+
+An Edge defined with [`--compute`](cli/edge.md#add) runs the Catchment's Apps' instances, and the Catchment runs none. The Catchment and the Edge exchange JSON over HTTPS, each sending the Edge's token as a bearer.
+
+The Catchment sends the Edge the state it should be in, with `POST {compute}/sync`, whenever that state changes. The request's `X-Duckstring-State` header is the state's hash, as the answers to the Edge's reports give it. Any `2xx` answer means the Edge accepted it; anything else is retried, and shown on the App in `/api/status` until a sync succeeds.
+
+| Key | Description |
+|---|---|
+| `format` | `1`. |
+| `edge` | The Edge's name. |
+| `catchment` | The Catchment's address, for the Edge's calls back. |
+| `lines` | Every App line the Edge runs. A line missing from the list should have no instances. |
+
+Each line has:
+
+| Key | Description |
+|---|---|
+| `name`, `major` | The App line. |
+| `build` | The build to run. Instances of any other build should be replaced. |
+| `manifest` | That build's manifest, as in `current.json`. |
+| `state` | `running`, or `stopped` while the App is killed. |
+| `restart` | A counter that goes up each time the App is restarted. Instances started before it changed should be replaced. |
+| `scale` | The App's scaling settings: `instances`, `min_instances`, `concurrency`, `stop_grace_s`, and `hold` (an operator's fixed count, or `null`). See [Scaling Apps](../guides/scaling_apps.md). |
+| `env` | Environment variables the line's instances need beyond Edge storage: the secrets the App declares with [`[pond] secrets`](pond_toml.md#pond), and for an App with [Records or Media](../guides/records_and_media.md), `DUCKSTRING_RECORDS_URL` (its Records as reached from another machine), `DUCKSTRING_RECORDS_CA` (a certificate to trust for them, when the Catchment's PostgreSQL uses its own), `DUCKSTRING_MEDIA_URL` (its Media's object-store location) and `DUCKSTRING_MEDIA_LINK_KEY` (the key its [Media links](python/app.md#media_link) are signed with: an Edge that serves them checks HMAC-SHA256 of `{path}\n{expires}` under it, base64url without padding, against `s`, and the expiry `e` in Unix seconds against its clock). The Edge gives its instances credentials for that object store itself. Never log it. |
+| `error` | Why the line can't serve, such as Media on the Catchment's own disk, or `null`. |
+| `taps` | Whether the App has [Taps](../guides/serving_apps_with_taps.md), so its requests matter to the Catchment. |
+| `served` | Whether this is the major a request for `/apps/{name}/` without one is sent to. |
+| `data_state` | For an App with Records or Media, the line's state: `live`, `trial` (an upgrade not yet promoted, for full access only) or `retired`; `null` otherwise. |
+
+The Edge calls the Catchment with two routes:
+
+- `POST /api/edges/{name}/report` with `{"lines": {"NAME@MAJOR": {"requests": 0, "bytes_out": 0, "instances": 0, "active": 0}}}`: for each line, the requests served and bytes sent since its last report, and the instances running and requests in flight now. A line with requests runs the App's Taps, as a request to the Catchment would. The answer's `state` is a hash of the Edge's current state, which changes when there is something new to fetch.
+- `GET /api/edges/{name}/state`: the state the Catchment last sent, for an Edge that starts or has missed a sync.
+
+An Edge that sends no reports gets no Tap Refreshes for its Apps. An Edge added with `--compute external` gets no `sync`: each instance's boot reads the state with the second route.
+
+## Shares
+
+A [Share](cli/catchment.md#shares)'s store holds:
+
+```text
+share.json                          what the Share holds
+{pond}/m{major}/data/               each line's published tables, laid out as on a data root
+{pond}/m{major}/data/_duckstring_sums.json   the MD5 of each of those files
+{pond}/m{major}/freshness.json      the line's freshness as copied
+```
+
+Each line is copied as an App's Sources are at an Edge (see [Sources at an Edge](#sources-at-an-edge)): after every Run of the line, only the files that changed, with `_trickle.json` written last. A file the line no longer publishes stays for the Share's `keep` (default 1 hour), and a reader that finds a file gone starts again from the newer `_trickle.json`. `_duckstring_sums.json` maps each file's path below `data/` to its MD5 as a hex string, and is written before `_trickle.json`.
+
+`share.json` is written when the Share is defined or changed:
+
+| Key | Description |
+|---|---|
+| `format` | `1`. |
+| `share` | The Share's name. |
+| `catchment` | The name of the Catchment sharing it. |
+| `lines` | The lines it holds, as `NAME@MAJOR`. |
+| `keep_s` | How long, in seconds, the store keeps a file the line no longer publishes. |
+| `edge` | `{"name", "path"}` for an Edge Share: the Edge it is offered on and its location in the Edge's storage, where the sharing Catchment keeps a second copy with this layout. Else `null`. |
+| `requests` | `{"fresh_within_s": seconds}` when the Share takes requests for fresher data, else `null`. |
+
+A line's `freshness.json` is written after each copy:
+
+| Key | Description |
+|---|---|
+| `format` | `1`. |
+| `freshness` | The line's freshness as copied. |
+| `changed` | When the line's data last changed, as copied. |
+| `version` | The line's deployed version, which a [Draw](cli/catchment.md#duct-share) takes for version pins. |
+
+### Replicas
+
+A [Share Duct](cli/catchment.md#duct-share) with `--via` keeps a replica of the Share in that store, with the same layout. A line's replica is brought up to date when a Draw needs data newer than the replica's `freshness.json` says it holds: the store's `freshness.json` is read first, the files are copied, and the replica's `freshness.json` is written last. A copy never replaces a replica's `_trickle.json` with an older Run's.
+
+While a Catchment copies a line, it holds `{pond}/m{major}/.duckstring-lease.json` in the replica, `{"holder": id, "until": time}`, renewed every minute and good for 5. Another Catchment needing the line waits while the lease is held and reads the replica once it is released, or copies the line itself once the lease has lapsed. The lease only saves copying the same files twice: two Catchments copying at once leave a correct replica. Every Catchment using a replica can write to it.
+
+A reader takes each file from the replica only when its MD5 matches the store's `_duckstring_sums.json`, and reads `_trickle.json`, `_duckstring_sums.json` and any other file from the Share's store.
+

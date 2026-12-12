@@ -113,9 +113,9 @@ def test_app_config_validates_the_declaration(tmp_path):
     assert app_config({"pond": {"name": "x"}}) is None
     cfg = app_config({"pond": {"type": "app"}, "app": {"command": "run", "idle_timeout": "1h30m"}})
     assert cfg == {"command": "run", "static": None, "memory": None, "idle_timeout_s": 5400, "state": "local",
-                   "health": None, "strip_path": True, "download": None, "records": False, "media": False,
+                   "health": None, "splash": True, "strip_path": True, "download": None, "records": False, "media": False,
                    "migrate": None, "instances": 1, "min_instances": 0, "concurrency": 4, "connections": None,
-                   "stop_grace_s": 10, "scale": {}}
+                   "stop_grace_s": 10, "scale": {}, "save_state_every_s": None}
     assert app_config({"pond": {"type": "app", "memory": "2GB"}, "app": {"command": "run"}})["memory"] == 2 * 10**9
     assert app_config({"pond": {"type": "app"}, "app": {"command": "run", "idle_timeout": "0"}})["idle_timeout_s"] == 0
     (tmp_path / "out").mkdir()
@@ -126,6 +126,7 @@ def test_app_config_validates_the_declaration(tmp_path):
                 {"pond": {"type": "app"}, "app": {"command": "run", "idle_timeout": "soon"}},
                 {"pond": {"type": "app"}, "app": {"command": "run", "port": 1}},
                 {"pond": {"type": "app"}, "app": {"command": "run", "strip_path": "no"}},
+                {"pond": {"type": "app"}, "app": {"command": "run", "splash": "no"}},
                 {"pond": {"type": "app", "memory": "lots"}, "app": {"command": "run"}},
                 {"pond": {"type": "app"}, "app": {"command": "run", "download": ""}},
                 {"pond": {"type": "app"}, "app": {"command": "run", "state": "none", "download": "snap"}},
@@ -413,6 +414,35 @@ def test_strip_path_false_keeps_the_base_path(catchment_client):
     r = catchment_client.get("/apps/dash/v1/a/b%20c?q=1")
     assert r.status_code == 200 and r.text == "/apps/dash/v1/a/b c?q=1"
     assert r.headers.get_list("set-cookie") == ["a=1", "b=2"]
+
+
+_SLOW = "sh -c 'sleep 2; exec uvicorn main:api --port $PORT --root-path $DUCKSTRING_APP_PATH'"
+_PAGE = {"Sec-Fetch-Dest": "document", "Accept": "text/html,*/*"}
+
+
+def test_a_page_gets_the_loading_page_while_the_app_starts(catchment_client):
+    _deploy_pipeline(catchment_client, {"pond.toml": _app_toml(command=_SLOW), "main.py": _APP_PY})
+    r = catchment_client.get("/apps/dash/v1/hello", headers=_PAGE)
+    assert r.status_code == 503 and "Waking Up" in r.text and "_duckstring/starting" in r.text
+    assert r.headers["cache-control"] == "no-store" and r.headers["retry-after"]
+    assert catchment_client.get("/apps/dash/v1/_duckstring/starting").json()["ready"] is False
+    # The App's own calls wait for the instance, as before.
+    assert catchment_client.get("/apps/dash/v1/hello").status_code == 200
+    assert catchment_client.get("/apps/dash/v1/_duckstring/starting").json() == {"ready": True}
+    r = catchment_client.get("/apps/dash/v1/hello", headers=_PAGE)
+    assert r.status_code == 200 and r.json()["base"] == "/apps/dash/v1"
+
+
+def test_the_loading_page_starts_the_app_it_waits_for(catchment_client):
+    _deploy_pipeline(catchment_client, {"pond.toml": _app_toml(command=_SLOW), "main.py": _APP_PY})
+    assert catchment_client.get("/apps/dash/v1/_duckstring/starting").json()["ready"] is False
+    _wait_for(lambda: catchment_client.get("/apps/dash/v1/_duckstring/starting").json()["ready"])
+
+
+def test_an_app_can_turn_the_loading_page_off(catchment_client):
+    _deploy_pipeline(catchment_client, {"pond.toml": _app_toml(command=_SLOW, extra="splash = false\n"),
+                                        "main.py": _APP_PY})
+    assert catchment_client.get("/apps/dash/v1/hello", headers=_PAGE).status_code == 200  # waited for it
 
 
 def test_static_files_are_served_by_the_catchment(catchment_client):

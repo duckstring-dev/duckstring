@@ -11,6 +11,7 @@ import argparse
 import logging
 import os
 import queue
+import signal
 import sys
 import threading
 import time
@@ -46,6 +47,23 @@ def _orphan_after_s() -> float | None:
     Duck with a Run in flight keeps going regardless: it finishes and persists, and the clock only
     matters once it is idle."""
     return _orphan_s(os.environ.get("DUCKSTRING_DUCK_ORPHAN_MINUTES"))
+
+
+_SECRETS_SET: set[str] = set()
+
+
+def apply_secrets(secrets: dict[str, str] | None) -> None:
+    """Set the secrets the Pond declares (``[pond] secrets``, resolved by the Catchment for each Run) in this
+    process's environment, where Ripples read them (``os.environ``, dbt's ``env_var``, credential chains), and
+    unset the ones an earlier job set that this one no longer carries (removed from the store, or from the
+    declaration). One Duck runs one Pond, so the environment is the Pond's."""
+    secrets = secrets or {}
+    for name in _SECRETS_SET - set(secrets):
+        os.environ.pop(name, None)
+    for name, value in secrets.items():
+        os.environ[name] = value
+    _SECRETS_SET.clear()
+    _SECRETS_SET.update(secrets)
 
 
 def _orphan_s(raw) -> float | None:
@@ -115,6 +133,33 @@ def serve(core: DuckCore, executor: RippleExecutor, client: CatchmentClient,
 
         threading.Thread(target=_run, daemon=True).start()
 
+    deliveries: set[tuple[str, str]] = set()  # Spouts being delivered here, (spout key, f)
+
+    def _start_delivery(data):
+        """Deliver one of this Pond's Spouts from its local publish (lean-catchment part 2), off-loop, then report
+        it as a ``spout`` event. A delivery already running here (re-sent after a Catchment restart) isn't
+        started twice: its report answers both."""
+        job = data["job"]
+        key = (job["spout_key"], job["f"])
+        if key in deliveries:
+            return
+        deliveries.add(key)
+        from ..egress.credentials import add_resolved
+
+        add_resolved(data.get("credentials"))
+
+        def _run():
+            from ..egress.deliver import deliver_spout
+
+            started, err, tb = _now(), None, None
+            try:
+                deliver_spout(executor.root, job, getattr(executor, "data_root", None))
+            except Exception as exc:  # noqa: BLE001 - any failure is the Catchment's to handle
+                err, tb = _msg(exc), _tb(exc)
+            q.put(("delivered", (key, err, tb, started, _now())))
+
+        threading.Thread(target=_run, daemon=True).start()
+
     def _poll_loop():
         idle_rounds = 0
         while not stop.is_set():
@@ -175,6 +220,8 @@ def serve(core: DuckCore, executor: RippleExecutor, client: CatchmentClient,
                         if "retain_from" in data and core.idle():
                             if executor.prune(_retain_from(data)) and core.last_begin_f > NEVER:
                                 _start_persist(core.last_begin_f)  # carry the deletions to the durable layer
+                    elif data.get("kind") == "deliver":
+                        _start_delivery(data)
                     elif data.get("kind") == "begin_run":
                         # A Run after a shutdown means the Catchment wants this Duck again: stay once it's done.
                         shutdown_requested = False
@@ -198,6 +245,8 @@ def serve(core: DuckCore, executor: RippleExecutor, client: CatchmentClient,
                             puddles=data.get("puddles"),
                         )
                         executor.exact_ints = bool(data.get("exact_ints"))  # the line's: see RunInputs
+                        if "secrets" in data:  # [pond] secrets, for the Ripples' environment
+                            apply_secrets(data["secrets"])
                         if data.get("app_data"):  # where Apps' Records and Media are (app_data.py)
                             from ..app_data import set_locations
 
@@ -233,6 +282,14 @@ def serve(core: DuckCore, executor: RippleExecutor, client: CatchmentClient,
                     for ev in core.events[events_before:]:
                         if ev.kind == "run_completed":
                             _start_persist(ev.f)
+                elif kind == "delivered":
+                    (spout, df), derr, dtb, dstarted, dfinished = data
+                    deliveries.discard((spout, df))
+                    if derr:
+                        log.error("[%s] delivering Spout %s at %s failed: %s", core.pond_name, spout, df, derr)
+                    core.events.append(Event(kind="spout", f=datetime.fromisoformat(df), spout=spout,
+                                             status="failed" if derr else "success", error=derr, traceback=dtb,
+                                             started_at=dstarted, finished_at=dfinished))
                 elif kind == "persisted":
                     pf, perr, pstarted, pfinished = data
                     if perr:
@@ -281,14 +338,14 @@ def serve(core: DuckCore, executor: RippleExecutor, client: CatchmentClient,
 
             # Shutdown only when idle, events drained, AND no persist is in flight or queued — a killed
             # mid-mirror persist is replay-safe but would leave persisted_f needlessly behind.
-            if shutdown_requested and core.idle() and not core.events \
+            if shutdown_requested and core.idle() and not core.events and not deliveries \
                     and not persist_state["running"] and persist_state["pending"] is None:
                 break
 
             # Orphaned: idle, nothing persisting, and no word from the Catchment for orphan_after. Exit
             # rather than wait forever. Buffered events are dropped with the Duck; a Catchment that does
             # come back re-dispatches any Run it never heard finish, and the re-run is idempotent.
-            if orphan_after is not None and core.idle() and inflight == 0 \
+            if orphan_after is not None and core.idle() and inflight == 0 and not deliveries \
                     and not persist_state["running"] and persist_state["pending"] is None \
                     and time.monotonic() - client.last_contact > orphan_after:
                 log.warning("[%s] no contact with the Catchment for %.0f minutes while idle; exiting",
@@ -336,6 +393,20 @@ def _report_pond_failure(
         pass
 
 
+def _stop_on_sigterm() -> None:
+    """End at once on SIGTERM, as any process does by default. A launcher stops a Duck with SIGTERM (a Kill, a
+    compute move, a preemption, an idle stop), and in a container the Duck is often PID 1, which the kernel never
+    ends on a signal it has no handler for: the Duck ran on until the platform's force-kill (Fargate 30 s, longer
+    elsewhere), still billed. Nothing is waited for: the Catchment re-dispatches what it never heard finish, and a
+    new Duck recovers from its ledger."""
+    def _stop(signum, _frame):
+        log.warning("stopped (signal %d); exiting", signum)
+        logging.shutdown()
+        os._exit(128 + signum)
+
+    signal.signal(signal.SIGTERM, _stop)
+
+
 def main() -> None:
     from ..catchment.registry import pond_major_dir
 
@@ -355,6 +426,7 @@ def main() -> None:
     ap.add_argument("--audience", default="", help="Google identity-token audience for a private Catchment on "
                                                    "Cloud Run behind a custom domain")
     args = ap.parse_args()
+    _stop_on_sigterm()
     # Configure logging at entry: without this a Duck has no handler, so INFO is dropped and
     # WARNING+ goes through the bare last-resort handler with no timestamp.
     logging.basicConfig(level=logging.INFO, stream=sys.stderr,
