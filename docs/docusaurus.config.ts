@@ -8,7 +8,7 @@ import rehypeKatex from 'rehype-katex';
 
 const config: Config = {
   title: 'Duckstring',
-  tagline: 'Get your ducks in a row.',
+  tagline: 'Data pipelines and data apps, built on DuckDB.',
   favicon: 'img/favicon.ico',
 
   future: {
@@ -173,7 +173,7 @@ const config: Config = {
             {label: 'Blog', to: '/blog'},
             {label: 'GitHub', href: 'https://github.com/duckstring-dev/duckstring'},
             {label: 'Discussions', href: 'https://github.com/duckstring-dev/duckstring/discussions'},
-            {label: 'Contact', href: 'mailto:dev@duckstring.com'},
+            {label: 'Contact', href: 'mailto:contact@duckstring.com'},
           ],
         },
       ],

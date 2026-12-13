@@ -52,7 +52,7 @@ test('without autoplay it says what it is and waits for Play, and pause stops it
   await expect(story).toHaveAttribute('data-phase', 'ready');
   await expect(page.getByTestId('story-opening')).toHaveText(STORY_LINES.question);
   await onScreen(page, 'story-opening', 'opening question');
-  await expect(page.getByTestId('story-label')).toContainText('DuckDB Data Engineering');
+  await expect(page.getByTestId('story-label')).toContainText('Data pipelines and data apps on DuckDB');
   await onScreen(page, 'story-label', 'who it is for');
   await onScreen(page, 'story-play', 'play button');
   await page.screenshot({ path: info.outputPath('ready.png') });

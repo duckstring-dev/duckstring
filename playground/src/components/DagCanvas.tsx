@@ -224,7 +224,7 @@ export function DagCanvas({ bare = false, direction }: { bare?: boolean; directi
   const onEdgesChange = useCallback((_: EdgeChange[]) => {}, []);
 
   return (
-    <div id="ds-canvas" style={{ width: '100%', height: '100%', background: '#0f0f14' }}>
+    <div id="ds-canvas" style={{ width: '100%', height: '100%', background: '#0a0a0c' }}>
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -241,9 +241,9 @@ export function DagCanvas({ bare = false, direction }: { bare?: boolean; directi
         minZoom={0.2}
         maxZoom={2}
         proOptions={{ hideAttribution: true }}
-        style={{ background: '#0f0f14' }}
+        style={{ background: '#0a0a0c' }}
       >
-        <Background color="#2a2a35" gap={24} size={1} />
+        <Background color="#23232c" gap={24} size={1} />
         <TourFramer />
         {!bare && (
           <Panel position="top-left">
@@ -253,9 +253,10 @@ export function DagCanvas({ bare = false, direction }: { bare?: boolean; directi
         <Controls
           style={{
             display: hideControls || bare ? 'none' : undefined,
-            background: '#1a1a1f',
-            border: '1px solid #3f3f46',
-            borderRadius: 6,
+            background: '#111114',
+            border: '1px solid rgba(255, 255, 255, 0.1)',
+            borderRadius: 8,
+            overflow: 'hidden',
           }}
         />
       </ReactFlow>

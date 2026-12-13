@@ -191,7 +191,7 @@ Without them, AWS puts the instance in the VPC's default security group, which u
 :::warning[The AMI's default Python]
 An EC2 Duck boots by running `pip3 install` (when `DUCKSTRING_EC2_PIP_SPEC` is set) and then `python3 -m duckstring.duck`. The image's default `python3` must be 3.10 or newer, with a matching `pip3`. Stock Amazon Linux 2023 has 3.9, and a Duck on it exits without a word.
 
-Bake an AMI instead: launch a small instance, make Python 3.11 the default `python3`, install `duckstring[aws]` and your dependencies with `pip install --force-reinstall`, and create an image. To let Ducks reuse those packages when building a Pond's environment, as in the container image above, install them with `UV_CACHE_DIR=/var/lib/duckstring/uv-cache UV_LINK_MODE=hardlink uv pip install --system` instead; EC2 Ducks use that cache directory. Before creating it, check that `find /usr/local/lib/python3.11/site-packages -name '*.py' -size 0 | wc -l` prints `0`. An interrupted install can leave empty files that a later install skips, and a single one produced a Duck that started and exited successfully having done nothing.
+Bake an AMI instead: launch a small instance, make Python 3.11 the default `python3`, install `duckstring[aws]` and your dependencies with `pip install --force-reinstall`, and create an image. To let Ducks reuse those packages when building a Pond's environment, as in the container image above, install them with `UV_CACHE_DIR=/var/lib/duckstring/uv-cache UV_LINK_MODE=hardlink uv pip install --system` instead; EC2 Ducks use that cache directory. Before creating the AMI, check that `find /usr/local/lib/python3.11/site-packages -name '*.py' -size 0 | wc -l` prints `0`. An interrupted install can leave empty files that a later install skips, and a single one produced a Duck that started and exited successfully having done nothing.
 :::
 
 ### Spot capacity
@@ -240,7 +240,7 @@ DuckDB stays the authority on results: Athena only gets constructs measured to a
 An App whose `pond.toml` sets `duck` runs its extra instances on Fargate or EC2, as a Pond's Ducks do (see [Scaling Apps](scaling_apps.md#instances-on-other-compute)). Instances need the same routes as Ducks, plus their App's data:
 
 - Media in S3, set before any App keeps Media: `duckstring catchment media --use s3://acme-lake/media`.
-- Records they can reach. With the Catchment's own PostgreSQL, set `duckstring catchment records --listen 0.0.0.0 --host` to the Catchment's private address, and allow `sg-duck` into `sg-catchment` on the Records port, which `duckstring catchment records` shows. Alternatively, keep Records in Amazon RDS, reachable from `sg-duck`.
+- Records they can reach. With the Catchment's own PostgreSQL, run `duckstring catchment records --listen 0.0.0.0 --host <private-address>`, and allow `sg-duck` into `sg-catchment` on the Records port shown by `duckstring catchment records`. Alternatively, keep Records in Amazon RDS, reachable from `sg-duck`.
 
 ## Where data goes
 

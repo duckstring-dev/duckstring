@@ -123,10 +123,10 @@ function Header() {
 export function TrickleSidebar({ mobile }: { mobile: boolean }) {
   const open = useTrickleStore((s) => s.sheetOpen);
   const setOpen = (f: (o: boolean) => boolean) => useTrickleStore.getState().setSheetOpen(f(open));
-  const shell: React.CSSProperties = { background: '#16161b', color: '#e4e4e7', fontFamily: MONO };
+  const shell: React.CSSProperties = { background: '#111114', color: '#e4e4e7', fontFamily: MONO };
   if (mobile) {
     return (
-      <div style={{ ...shell, borderTop: '1px solid #3f3f46', flexShrink: 0, maxHeight: open ? '48dvh' : undefined, display: 'flex', flexDirection: 'column' }}>
+      <div style={{ ...shell, borderTop: '1px solid rgba(255, 255, 255, 0.08)', flexShrink: 0, maxHeight: open ? '48dvh' : undefined, display: 'flex', flexDirection: 'column' }}>
         <div data-testid="trickle-sheet" onClick={() => setOpen((o) => !o)} style={{ padding: '8px 14px', cursor: 'pointer', userSelect: 'none', display: 'flex', alignItems: 'center', gap: 8 }}>
           <span style={{ fontSize: 11, color: '#71717a' }}>{open ? '▾' : '▸'}</span>
           <div style={{ flex: 1 }}>
@@ -138,7 +138,7 @@ export function TrickleSidebar({ mobile }: { mobile: boolean }) {
     );
   }
   return (
-    <div style={{ ...shell, width: 300, flexShrink: 0, borderLeft: '1px solid #3f3f46', padding: 18, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 18 }}>
+    <div style={{ ...shell, width: 300, flexShrink: 0, borderLeft: '1px solid rgba(255, 255, 255, 0.08)', padding: 18, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 18 }}>
       <Header />
       <Content />
     </div>

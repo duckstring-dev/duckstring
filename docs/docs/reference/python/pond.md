@@ -21,7 +21,7 @@ Table and Object references take two forms throughout:
 
 A reference is split at its first dot. For a name that itself contains a dot, put it in backticks: ``"`daily.v2`"`` is this Pond's own `daily.v2`, and ``"sales.`daily.v2`"`` is the Source's. Dotted names work but are best avoided. A reference to a Source the Pond doesn't declare raises `ValueError`, suggesting backticks if you meant a dotted name of your own.
 
-The Incremental methods (`append_table`, `merge_table`, `apply_zset`, `read_delta`, `is_new`, `trickle`) are documented on [Trickle I/O](trickle_io.md) and [Trickle Builder](trickle_builder.md).
+The incremental methods (`append_table`, `merge_table`, `apply_zset`, `read_delta`, `is_new`, `trickle`) are documented on [Trickle I/O](trickle_io.md) and [Trickle Builder](trickle_builder.md).
 
 ## Attributes
 
@@ -224,7 +224,7 @@ Whether any of `refs` changed, as seen by this run. With no arguments, whether t
 |---|---|---|
 | `refs` | `str` | Table or Object references, `"name"` or `"source.name"`. |
 
-The own forms only see writes made through the handle (`write_table`, `write_object`, `append_table`, `merge_table`, `apply_zset` and the builder's terminals) and checks made with `detect_change`. A table changed with SQL on `pond.con` doesn't count.
+For this Pond's own tables and Objects, `changed` only sees writes made through the handle (`write_table`, `write_object`, `append_table`, `merge_table`, `apply_zset` and the builder's terminals) and checks made with `detect_change`. A table changed with SQL on `pond.con` doesn't count.
 
 **Raises** `RippleOrderError` for one of the Pond's own tables written by a Ripple that isn't this Ripple or one of its ancestors, as for `read_table`, and `MissingSourceAsset` for a Source table or Object that hasn't been published.
 
@@ -265,7 +265,7 @@ A table is compared by fingerprint: a hash over every row, independent of row or
 
 **Returns** `True` whenever it can't show the two are the same: nothing published yet, a table last written without a fingerprint, a fingerprint taken by a different DuckDB version (an upgrade costs one republish per table), or a Pond database that no longer holds the published table (a failed run left newer data there, which later Ripples would read).
 
-If it returns `False` and the run doesn't then write `name`, the published copy is kept. Writing anyway is always allowed and counts as a change, so you can confirm a fingerprint match your own way first. `write_table(..., if_changed=True)` and `write_object(..., if_changed=True)` are shorthands for checking and then writing. A `write_table` of the same relation object right after a check records its fingerprint, so the next run can compare against it.
+If it returns `False` and the run doesn't then write `name`, the published copy is kept. Writing anyway is always allowed and counts as a change, so if you run your own check on a fingerprint match and disagree, you can still write. `write_table(..., if_changed=True)` and `write_object(..., if_changed=True)` are shorthands for checking and then writing. A `write_table` of the same relation object right after a check records its fingerprint, so the next run can compare against it.
 
 ### `sources_changed`
 
@@ -305,7 +305,7 @@ A Ripple can record facts about its Pond Run, such as how old the data an Inlet 
 pond.report(reports: dict) -> None
 ```
 
-Records `reports`, a dict of JSON values, for this Run. Datetimes and dates are stored as ISO strings; anything else JSON can't hold raises `TypeError`. Several calls in a Run merge, later keys winning, and the reports of a Pond's Ripples merge in Ripple-name order. A Run that calls [`skip`](#skip) still carries its reports.
+Records `reports`, a dict of JSON values, for this Run. Datetimes and dates are stored as ISO strings; anything else JSON can't hold raises `TypeError`. Several calls in a Run merge, with later calls overriding earlier keys, and the reports of a Pond's Ripples merge in Ripple-name order. A Run that calls [`skip`](#skip) still carries its reports.
 
 ```python
 @ripple

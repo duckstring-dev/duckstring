@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import textwrap
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import duckdb
 import httpx
@@ -402,8 +402,10 @@ def test_a_puddle_position_survives_a_restart_and_goes_when_it_is_removed(tmp_pa
         assert _deploy(client, project).status_code == 200
         driver = client.app.state.driver
         assert sorted(driver.state.ponds["counter@0"].sources) == ["dim@1", "tx@1"]
+        # Past its baseline (now), so relative to now: a fixed date passed on 2026-12-12 and stopped moving it.
+        moved = (datetime.now(timezone.utc) + timedelta(days=1)).replace(microsecond=0)
         with driver.lock:
-            driver._move_puddle("tx@1", t(1000))  # past its baseline (now)
+            driver._move_puddle("tx@1", moved)
         # A recurring Refresh reaching a Puddle would wait for good: refused.
         r = client.post("/api/ponds/counter/refreshes", json={"every_seconds": 60})
         assert r.status_code == 422 and "Puddle" in r.json()["detail"]
@@ -411,7 +413,7 @@ def test_a_puddle_position_survives_a_restart_and_goes_when_it_is_removed(tmp_pa
         assert client.get("/api/puddles").json()["puddles"][0]["source"] in ("dim", "tx")
     with TestClient(create_app(root, name="dev")) as client:
         driver = client.app.state.driver
-        assert driver.state.pond_states["tx@1"].remote_f == t(1000)
+        assert driver.state.pond_states["tx@1"].remote_f == moved
         assert client.delete("/api/ponds/tx", params={"major": 1}).status_code == 200
         assert "tx@1" not in driver.state.ponds
         assert driver.meta["counter@0"]["missing_sources"] == ["tx@1"]

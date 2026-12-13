@@ -32,6 +32,14 @@ The chain reads left to right: start from order lines, join products on `product
 
 On the first run the builder computes the whole join. After that, each run reads the changes to both Sources since the last run: new orders are priced and added, and when a product's price changes, the order lines for that product are recomputed and their old versions removed. Everything else is left alone. Downstream, `priced_line` is itself a Trickle, so the next Pond can do the same.
 
+<figure class="ds-figure">
+  <video autoplay loop muted playsinline poster="/img/docs/trickle-removals.poster.png" aria-label="The Trickle Playground running with new orders, price changes, and product removals enabled: additions appear in green, updates in orange, and removals in red across catalog, priced, and revenue">
+    <source src="/img/docs/trickle-removals.webm" type="video/webm" />
+    <source src="/img/docs/trickle-removals.mp4" type="video/mp4" />
+  </video>
+  <figcaption>New orders (green), price changes (orange), and a removed product (red) flowing through the join in <code>priced</code> and into <code>revenue</code>, while untouched rows stay grey.</figcaption>
+</figure>
+
 ## Naming sources
 
 `s0` and `s1` get hard to follow as joins grow. Give sources names with `.alias()`:
@@ -107,7 +115,7 @@ The right-hand side of a join can itself be a join, which gives bushy and snowfl
 
 ### Chaining through an intermediate table
 
-A terminal returns a builder rooted at the table it just wrote, so a chain can carry on from it:
+The final write method (`.merge()` or `.append()`, called a terminal) returns a builder rooted at the table it just wrote, so a chain can carry on from it:
 
 ```python
 (

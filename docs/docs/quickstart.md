@@ -119,7 +119,7 @@ Deploying a Pond again follows its version number. A new minor or patch version 
 
 ## 5. Run the pipeline
 
-Unlike many orchestrators, Duckstring runs the pipeline from the **end** - you request a Refresh for a given Pond and it travels upstream.
+Unlike many orchestrators, Duckstring runs the pipeline from the **end**: you request a *Refresh* for a given Pond and it travels upstream.
 
 ```bash
 duckstring refresh now reports
@@ -132,7 +132,7 @@ duckstring refresh add reports --continuous
 ```
 
 This throttles every Pond to run only as frequently as the bottleneck Ripple, both upstream and downstream.
-A continuous Refresh keeps going, so press `Ctrl+C` to leave the status view, then remove it:
+Both commands open a live status view. Because a continuous Refresh keeps going, press `Ctrl+C` to leave it, then remove the Refresh:
 
 ```bash
 duckstring refresh rm reports Continuous
@@ -149,6 +149,14 @@ duckstring query reports.monthly_summary
 ```
 
 This shows its first 10 rows. Pass SQL instead to run any query, such as `duckstring query "SELECT category, SUM(total_revenue) FROM reports.monthly_summary GROUP BY 1"`, and add `--csv`, `--json` or `--parquet` to export the result. See [Querying](guides/querying.md).
+
+<figure class="ds-figure">
+  <video autoplay loop muted playsinline poster="/img/docs/cli.poster.png" aria-label="Terminal walkthrough creating the demo pipeline, deploying all four Ponds, refreshing reports, and querying reports.monthly_summary">
+    <source src="/img/docs/cli.webm" type="video/webm" />
+    <source src="/img/docs/cli.mp4" type="video/mp4" />
+  </video>
+  <figcaption>Steps 3 to 6 in the CLI: creating the demo Ponds, deploying, refreshing <code>reports</code>, and querying the result.</figcaption>
+</figure>
 
 ## Next steps
 

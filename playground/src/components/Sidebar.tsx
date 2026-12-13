@@ -391,8 +391,8 @@ export function Sidebar({ mobile = false }: { mobile?: boolean }) {
       <div
         className="ds-sidebar"
         style={{
-          background: '#15151a',
-          borderTop: '1px solid #27272a',
+          background: '#111114',
+          borderTop: '1px solid rgba(255, 255, 255, 0.08)',
           flexShrink: 0,
           display: 'flex',
           flexDirection: 'column',
@@ -423,8 +423,8 @@ export function Sidebar({ mobile = false }: { mobile?: boolean }) {
       style={{
         width: 290,
         minWidth: 290,
-        background: '#15151a',
-        borderLeft: '1px solid #27272a',
+        background: '#111114',
+        borderLeft: '1px solid rgba(255, 255, 255, 0.08)',
         padding: 18,
         display: 'flex',
         flexDirection: 'column',

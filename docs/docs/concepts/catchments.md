@@ -5,7 +5,7 @@ description: Execution Context.
 
 # Catchments
 
-A **Catchment** is the environment Ponds are deployed to. It holds the deployed Ponds, runs them, and stores and catalogs their data. It works the same way on a laptop during development as on a shared server.
+A **Catchment** is the environment Ponds are deployed to. It holds the deployed Ponds, runs them, stores and catalogs their data, and serves its Apps. It works the same way on a laptop during development as on a shared server.
 
 ## Structure
 
@@ -29,6 +29,10 @@ The Catchment stores each Pond's published tables, either on local disk or in ob
 Lineage can also be sent to other catalogs as OpenLineage events.
 
 Apps that collect data, such as ratings or uploaded files, keep it in the Catchment too, as **Records** (tables in a PostgreSQL database the Catchment runs or connects to) and **Media** (files). Unlike published tables, nothing can recompute them, so each App's major version keeps its own, and Ponds read them back into the pipeline. See [Records and Media](../guides/records_and_media.md).
+
+## Apps
+
+A Catchment also hosts and serves [Apps](../guides/building_apps.md): Ponds (`type = "app"`) that serve a web frontend or service beside the data they read. The Catchment starts an App when someone opens it, proxies traffic to it, and stops it when idle. Apps can scale across multiple instances locally or on cloud compute ([Scaling Apps](../guides/scaling_apps.md)), or publish to an [Edge](../guides/serving_apps_from_an_edge.md).
 
 ## Querying
 
@@ -60,5 +64,5 @@ flowchart LR
 
 ## See also
 
-- Guides: [Running on a Server](../guides/running_on_a_server.md), [Hosting on a Platform](../guides/hosting_on_a_platform.md), [Querying](../guides/querying.md), [Delivering with Spouts](../guides/delivering_with_spouts.md), [Connecting Catchments](../guides/connecting_catchments.md)
+- Guides: [Running on a Server](../guides/running_on_a_server.md), [Hosting on a Platform](../guides/hosting_on_a_platform.md), [Building Apps](../guides/building_apps.md), [Querying](../guides/querying.md), [Delivering with Spouts](../guides/delivering_with_spouts.md), [Connecting Catchments](../guides/connecting_catchments.md)
 - Reference: [duckstring catchment](../reference/cli/catchment.md), [duckstring query and data](../reference/cli/data.md), [duckstring spout](../reference/cli/spout.md), [HTTP API](../reference/http_api.md), [Formats](../reference/formats.md)

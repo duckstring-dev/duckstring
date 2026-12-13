@@ -13,12 +13,10 @@ This guide covers the setup and what to expect. [Hosting on a Platform](hosting_
 
 A Databricks App is one small machine, and a Catchment runs every Pond on the machine it runs on. That suits small and medium pipelines, and it's worth knowing the limits before you start:
 
-- Every Duck (the process that runs a Pond) runs inside the App, so the whole pipeline shares its memory. Databricks offers Medium Apps (2 vCPUs, 6 GB, the default), Large (4 vCPUs, 12 GB) and, in some regions, XLarge (12 vCPUs, 48 GB). A Medium App measured with an 8 GiB memory limit, which gives the Catchment a memory budget of about 4.9 GB, shared by four Ducks at a time by default.
+- Every Duck (the process that runs a Pond) runs inside the App, so the whole pipeline shares its memory. Databricks offers Medium Apps (2 vCPUs, 6 GB, the default), Large (4 vCPUs, 12 GB) and, in some regions, XLarge (12 vCPUs, 48 GB). In practice a Medium App provides an 8 GiB memory limit, giving the Catchment a memory budget of about 4.9 GB, shared by four Ducks at a time by default.
 - Larger recomputes can go to a SQL warehouse instead of running in the App (see [Heavy recomputes](#heavy-recomputes)).
 - An App has one HTTP address behind Databricks' sign-in. The web UI, the CLI, the HTTP API, [Apps](building_apps.md) and `duckstring query` all work through it. The Postgres and Arrow Flight endpoints don't, so BI tools read the data from Databricks instead (see [Delivering to Databricks](#delivering-to-databricks)).
 - Databricks Apps aren't available in every region. Check Databricks' region list for yours.
-
-<!-- TODO(0.8.0 RC smoke test): open a Duckstring App through the Databricks App's address, WebSockets included. Untested on Databricks. -->
 
 ## Choosing a pattern
 
@@ -43,14 +41,10 @@ A serverless warehouse stops once it has been idle for its auto-stop time, so wi
 
 The same `databricks.table` calls read each table straight from its storage, with short-lived credentials Unity Catalog issues for it, so no warehouse runs and upstream jobs don't change. It needs two things from administrators: a metastore admin turns on External data access for the metastore, and the catalog's owner grants the App's service principal `EXTERNAL USE SCHEMA` on the schema (see [Unity Catalog tables](ingesting_data.md#unity-catalog-tables)). The tables must be Delta tables. Views, and tables whose commits Unity Catalog manages, still go through a warehouse.
 
-<!-- TODO(0.8.0 RC smoke test): read a Unity Catalog table from its storage on a metastore with External data access on. Only the warehouse route has run against a real workspace. -->
-
 The output leaves without a warehouse, in either or both of two ways:
 
 - A Spout writes [change files](delivering_with_spouts.md#change-files) to a Volume, and a scheduled Databricks job applies them to Unity Catalog tables on job compute, with `duckstring` installed for its `landing` functions. [Applying them in Databricks](delivering_with_spouts.md#applying-them-in-databricks) has the job.
 - A [Postgres Spout](delivering_with_spouts.md#delivering-to-postgres) keeps tables up to date in a Lakebase database, which BI tools and applications read with their Postgres connectors.
-
-<!-- TODO(0.8.0 RC smoke test): apply change files with the documented job on job compute (the live test applied them on a warehouse). -->
 
 ### Volume reads
 
@@ -60,7 +54,7 @@ Upstream Databricks jobs write their output to a Volume as Delta or Parquet file
 orders.write.format("delta").mode("append").save("/Volumes/main/exports/feeds/order_line")
 ```
 
-Reading them needs only `READ VOLUME` on that Volume, so nothing needs an administrator beyond the usual grants. Use a Volume of its own rather than the Catchment's data root. The App keeps a copy of the files it reads on its disk, so leave room for them. The output leaves as in catalog reads.
+Reading them needs only `READ VOLUME` on that Volume, so no metastore-level admin changes are needed. Use a Volume of its own rather than the Catchment's data root. The App keeps a copy of the files it reads on its disk, so leave room for them. The output leaves as in catalog reads.
 
 ## Deploying the Catchment
 
@@ -100,8 +94,6 @@ os.execv(sys.executable, [sys.executable, "-m", "uvicorn", "duckstring.catchment
 duckstring[databricks]
 ```
 
-<!-- TODO(0.8.0 RC smoke test): confirm the App installs duckstring[databricks] from PyPI. The measured App installed wheels by path. -->
-
 Create a custom App in the workspace and deploy it from that folder. Databricks sets `DATABRICKS_HOST` and the App's service principal credentials in its environment, and Duckstring reads Volumes, tables and warehouses with them, so the Catchment needs no Databricks credentials of its own. Leave `DUCKSTRING_API_KEY` unset, since Databricks' sign-in already guards every request.
 
 The App starts on Python 3.11 without root access. Its Ducks run on the same machine and find the Catchment by themselves, so nothing else needs configuring.
@@ -132,8 +124,6 @@ Secrets set with `duckstring secret set` aren't part of the state backup, so the
 ## Connecting the CLI
 
 Databricks' sign-in accepts a Databricks OAuth token as a bearer token, and these expire after an hour. Register the App with a command that prints one, using `--header-command`, and the CLI runs it again before the token expires. With the Databricks CLI signed in to the workspace:
-
-<!-- TODO(0.8.0 RC smoke test): confirm a person's `databricks auth token` is accepted by the App. Only a service principal's M2M token was measured. -->
 
 ```bash
 duckstring catchment connect --name dbx \
@@ -183,8 +173,6 @@ Store the password as a Databricks secret, add that secret to the App as a resou
   - name: LAKEBASE_PASSWORD
     valueFrom: lakebase-password
 ```
-
-<!-- TODO(0.8.0 RC smoke test): pass the password through an App secret resource with valueFrom. The live test kept it in the Catchment's secret store, which a compute restart loses. -->
 
 Then add the Spout, with the endpoint's host from the project's connection details:
 

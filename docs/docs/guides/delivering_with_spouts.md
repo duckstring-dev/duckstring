@@ -145,7 +145,9 @@ The Spouts above apply each delivery to the destination themselves. When the con
 duckstring spout add priced --table priced_line --mode changes --to /Volumes/main/sales/landing/priced
 ```
 
-`--mode changes` works with a local directory (`file://`), a `/Volumes/...` path or object storage. Each delivery writes, for every table that changed, a file of its changes since the previous delivery, then a **manifest** listing the files. For a table with a primary key, the file has one row per changed key, with `_duckstring_op` set to `1` for an insert or update (the row is the key's new row) or `-1` for a delete. A table without one gets its changes as weighted rows, with `_duckstring_d` set to `1` for a row added and `-1` for a row removed. Every row also has `_duckstring_f`, the delivery's freshness. The first delivery, a `spout resync`, and a delivery after the Spout fell behind the Pond's retained history land the whole table instead, and a plain table lands whole every time. [Change files](../reference/formats.md#change-files) has the layout.
+`--mode changes` works with a local directory (`file://`), a `/Volumes/...` path or object storage. Each delivery writes a change file for every table that changed since the previous delivery, then a **manifest** listing the files. For a table with a primary key, the file has one row per changed key, with `_duckstring_op` set to `1` for an insert or update (the row is the key's new row) or `-1` for a delete. A table without one gets its changes as weighted rows, with `_duckstring_d` set to `1` for a row added and `-1` for a row removed. Every row also has `_duckstring_f`, the delivery's freshness.
+
+The first delivery, a `spout resync`, and a delivery after the Spout fell behind the Pond's retained history land the whole table instead, and a plain table lands whole every time. [Change files](../reference/formats.md#change-files) has the layout.
 
 The manifest is the commit. A file appears in the destination before its upload has finished (on a Volume it reads as empty until then), so read the manifests rather than listing the folders. For the same reason, Databricks Auto Loader can't watch the destination. Delivery is exactly-once: a delivery that stopped before its manifest was written is written again under the same names, and no two manifests name the same changes. The Spout keeps its progress in `_duckstring/latest.json`, which must stay in place.
 
@@ -242,7 +244,9 @@ This suits a destination that should change only at a fixed time, while the Pond
 
 A delivery runs on the Pond's [Duck](../concepts/management_and_execution.md#ducks-and-flocks) when the Duck is still running, which it usually is right after the Pond publishes. The Duck reads from its own copy of the output, on whatever machine it runs on, so a large delivery doesn't load the Catchment. The Catchment resolves the destination's `${secret:...}` and `${env:...}` references and sends the values to the Duck with the delivery.
 
-The Catchment delivers instead when the Duck has stopped, for a `records:` destination, and for a `file://` destination unless the Duck runs on the Catchment's machine. When a Duck can't complete a delivery, perhaps because its network can't reach the destination, the Catchment delivers it straight after, and keeps delivering that Spout itself for the next hour. Either way the destination's watermark keeps each delivery exactly once. Set `DUCKSTRING_SPOUTS_ON_DUCKS=never` on the Catchment to keep every delivery on its own machine.
+The Catchment delivers instead when the Duck has stopped, when the destination is `records:`, or when the destination is `file://` and the Duck runs on another machine. When a Duck can't complete a delivery, perhaps because its network can't reach the destination, the Catchment delivers it straight after, and keeps delivering that Spout itself for the next hour. Either way the destination's watermark keeps each delivery exactly once. Set `DUCKSTRING_SPOUTS_ON_DUCKS=never` on the Catchment to keep every delivery on its own machine.
+
+## Pausing, resuming and resyncing
 
 Pause and resume a Spout without removing it:
 

@@ -1,6 +1,6 @@
 ---
 title: duckstring refresh
-description: Refresh a Pond now, every N, at set times, continuously, or when it's queried.
+description: Refresh a Pond now, at intervals, at set times, continuously, or when it's queried.
 sidebar_label: refresh
 ---
 
@@ -14,7 +14,7 @@ Every command takes `-c` / `--catchment`, `-m` / `--major` and `-v` / `--version
 
 ```bash
 duckstring refresh now POND [--fresh-within DURATION] [--silent | --watch | --wait [--timeout D] | --view]
-duckstring refresh now POND --hydrate --live --from CATCHMENT [--as-at TIME] [TARGET]
+duckstring refresh now POND --hydrate [--from CATCHMENT] [--as-at TIME] [TARGET]
 duckstring refresh now POND --rewind [TARGET]
 duckstring refresh now POND TARGET    # --next-change | --next-run | --most-recent | --to TIME
 ```
@@ -37,7 +37,7 @@ On a Catchment where a Pond reads [Puddles](pond.md#puddle-deploy) in place of s
 | `--from` | With `--hydrate`: read this registered Catchment instead of the one the Puddles read, and store its address and credentials here. Use it to store new credentials. A Puddle built from its definitions alone is left reading none. |
 | `--next-change` | Move the Puddles to the first change after the Pond's last Run, and refresh at it. |
 | `--next-run` | Move them to the Pond's own next Run in production (it must be deployed there). |
-| `--most-recent` | Move them as far as all of them have got. |
+| `--most-recent` | Move them as far forward as every Puddle can reach. |
 | `--to` | Move them to this freshness (ISO 8601). |
 
 Each Puddle moves to its earliest point that reaches the target, and is read as it stood when the last of them got there, as `pond run --incremental` does locally. A live Puddle's points are production's; a copied Puddle's are the history it was copied with. A copied Puddle with [`@puddle.step`](../python/decorators.md#puddlestep) definitions runs them past the end of its history, stamped at the target. A target that can't be reached is refused, naming the Puddle. A target given with `--hydrate` or `--rewind` is sent once the baseline Run has finished.
@@ -89,7 +89,7 @@ Removes a recurring Refresh by name. Runs already in progress finish. `duckstrin
 
 ## `refresh tap`
 
-A Tap refreshes a Pond whenever an app queries it. It has its own key, which reads the Pond's exposed tables, and a freshness policy: a query through the Tap sends the Pond a Refresh, for data no older than `--fresh-within`, when the newest request on the Pond, or with none waiting its freshness, is at least that old. Queries with any other key never send one. See [Refreshing on Use with Taps](../../guides/serving_apps_with_taps.md).
+A Tap refreshes a Pond whenever an app queries it. It has its own key, which reads the Pond's exposed tables, and a freshness policy: a query through the Tap sends the Pond a Refresh, for data no older than `--fresh-within`, when the newest waiting request on the Pond (or, if none is waiting, the Pond's freshness) is at least that old. Queries with any other key never send one. See [Refreshing on Use with Taps](../../guides/serving_apps_with_taps.md).
 
 A Tap belongs to one major version of its Pond. Taps are Catchment configuration and survive redeploys; removing the major version removes them. Managing Taps needs a full-access key.
 

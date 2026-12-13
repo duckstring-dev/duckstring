@@ -121,7 +121,7 @@ url = app.media_link("photos/cat.jpg", expires_in=600)
 html = f'<img src="{url}">'
 ```
 
-Anyone holding the link can download the file until it expires, without signing in. The Catchment serves it, or the Edge when the App runs at one.
+Anyone holding the link can download the file until it expires, without signing in. The Catchment serves it (or an [Edge](serving_apps_from_an_edge.md) that implements the Edge compute contract).
 
 Taking only the last part of an uploaded file's name, as `PurePath(file.filename).name` does, keeps a name like `../../x` from writing outside the folder the App meant.
 
@@ -134,7 +134,7 @@ In the web UI, an App with Records or Media has a table icon beside its Open but
   <figcaption>The <code>feedback</code> App's Records in the Catalog.</figcaption>
 </figure>
 
-Records are read-only here. Media can be downloaded with read access, and uploaded and deleted with Manage access.
+Records are read-only here. Media can be downloaded with read access, and uploaded and deleted with full access.
 
 Records are also part of the catalog SQL reads, as the catalog `records`:
 
@@ -269,7 +269,7 @@ with app.records() as con:
 
 The command runs in the App's directory and environment with its own Records and Media, and gets `DUCKSTRING_PREVIOUS_MAJOR`, `DUCKSTRING_PREVIOUS_MEDIA_URL`, and `DUCKSTRING_PREVIOUS_STATE` when the previous version kept a private state directory, so a migration can also move a SQLite file into Records.
 
-Only Manage access can open the trial, at `/apps/feedback/v2/`. Anything written there is replaced by the next migration, and `duckstring app migrate feedback --major 2` runs it again whenever you like.
+Only full access can open the trial, at `/apps/feedback/v2/`. Anything written there is replaced by the next migration, and `duckstring app migrate feedback --major 2` runs it again whenever you like.
 
 `duckstring pond promote feedback --major 2` makes the trial live:
 
@@ -295,7 +295,7 @@ duckstring catchment records --use 'postgres://duckstring:${secret:RECORDS_PASSW
 
 Its user needs `CREATEROLE` and `CREATEDB`, since the Catchment makes a role and schema for each App line. Credentials are written as `${secret:NAME}` or `${env:NAME}` references, as for Spouts.
 
-App instances and Ducks connect with the URI's `sslmode` and `channel_binding`. With a self-signed server certificate, `sslmode=require&channel_binding=require` still refuses a connection that something in between has intercepted, since the sign-in is tied to the certificate the client saw. When other machines reach the server at another address than the Catchment does, give it with `--host`.
+App instances and Ducks connect with the URI's `sslmode` and `channel_binding`. With a self-signed server certificate, `sslmode=require&channel_binding=require` still refuses a connection that something in between has intercepted, since the sign-in is tied to the certificate the client saw. When other machines reach the server at a different address from the Catchment, pass that address with `--host`.
 
 Media goes on the Catchment's disk unless you name an object store first, with credentials as for a [data root](../reference/formats.md#data-root-uris):
 
@@ -307,7 +307,7 @@ Once an App line holds data, these settings are fixed. A [move](#moving-them) co
 
 ### Memory and connections
 
-The Catchment's PostgreSQL sets 512 MB aside while it runs, as an App sets aside its memory, and Pond Runs share what's left. Change it with `--memory 1GB`. Its connection limit follows: one connection per 10 MB, from 50 up to 1000. So does the memory each query may use, which keeps a PostgreSQL as small as 128 MB within its share. Each App line's role is limited to its share (see [Connections](scaling_apps.md#connections)).
+The Catchment's PostgreSQL sets 512 MB aside while it runs, as an App sets aside its memory, and Pond Runs share what's left. Change it with `--memory 1GB`. Its connection limit scales with that memory (one connection per 10 MB, from 50 up to 1000), as does PostgreSQL's per-query memory limit, keeping instances as small as 128 MB within their budget. Each App line's role is also capped to its own connection limit (see [Connections](scaling_apps.md#connections)).
 
 ### Reaching it from other machines
 
@@ -329,10 +329,10 @@ Hosts that serve the Catchment at one HTTP address, such as Posit Connect or Dat
 duckstring catchment records move 'postgres://duckstring:${secret:RECORDS_PASSWORD}@db.internal/duckstring'
 ```
 
-Apps with Records answer `503`, and Spouts into Records wait, while the database is copied. Row counts are compared, the Catchment switches over, and the old database is deleted. A failure before the switch leaves the old one as it was. Moving to `managed` with `--postgres-version 19` is also how the Catchment's own PostgreSQL moves to a new major version, after `duckstring install postgres --postgres-version 19`.
+Apps with Records answer `503`, and Spouts into Records wait, while the database is copied. Row counts are compared, the Catchment switches over, and the old database is deleted. A failure before the switch leaves the old one as it was. Moving to `managed` (the Catchment's own PostgreSQL) with `--postgres-version 19` is also how the Catchment's own PostgreSQL moves to a new major version, after `duckstring install postgres --postgres-version 19`.
 
 `duckstring catchment media move s3://acme-apps/media` copies Media while Apps run, stops Apps with Media while it copies what changed, compares the listings, switches and deletes the old files.
 
 ### Backups
 
-[`catchment download`](../reference/cli/catchment.md#download) and the state backup include Records as a `pg_dump`, which a fresh Catchment restores, and Media; the state backup includes Media up to 256 MB.
+[`catchment download`](../reference/cli/catchment.md#download) and the state backup both include Media and a `pg_dump` of Records, which a fresh Catchment restores automatically. The state backup includes Media up to 256 MB.

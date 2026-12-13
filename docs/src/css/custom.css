@@ -1,14 +1,11 @@
 /**
- * Any CSS included here will be global. The classic template
- * bundles Infima by default. Infima is a CSS framework designed to
- * work well for content-centric websites.
+ * Global Docusaurus theme overrides for Duckstring.
+ * Aligned with the crisp dark palette (#0a0a0c canvas, #111114 panels, hairline borders, #06c4e6 cyan).
  */
 
 /* KaTeX styles for math rendering (remark-math + rehype-katex) */
 @import 'katex/dist/katex.min.css';
 
-/* Brand: the Duckstring water cyan (#06c4e6 — see frontend/src/lib/store.ts THEME_BRAND).
-   Light mode uses a darker shade for contrast on white. */
 :root {
   --ifm-color-primary: #0593ad;
   --ifm-color-primary-dark: #05849c;
@@ -17,11 +14,12 @@
   --ifm-color-primary-light: #06a2be;
   --ifm-color-primary-lighter: #06a9c7;
   --ifm-color-primary-lightest: #07bfe1;
-  --ifm-code-font-size: 95%;
+  --ifm-code-font-size: 92%;
+  --ifm-font-family-base: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --ifm-font-family-monospace: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
   --docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.1);
 }
 
-/* For readability concerns, you should choose a lighter palette in dark mode. */
 [data-theme='dark'] {
   --ifm-color-primary: #06c4e6;
   --ifm-color-primary-dark: #05b0cf;
@@ -30,14 +28,99 @@
   --ifm-color-primary-light: #14cdee;
   --ifm-color-primary-lighter: #20d0ef;
   --ifm-color-primary-lightest: #45d8f2;
-  --docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.3);
+
+  --ifm-background-color: #0a0a0c;
+  --ifm-background-surface-color: #111114;
+  --ifm-navbar-background-color: #0a0a0c;
+  --ifm-footer-background-color: #0a0a0c;
+  --ifm-card-background-color: #111114;
+  --ifm-code-background: #18181d;
+  --ifm-toc-border-color: rgba(255, 255, 255, 0.08);
+  --ifm-hr-border-color: rgba(255, 255, 255, 0.08);
+  --ifm-table-border-color: rgba(255, 255, 255, 0.08);
+  --ifm-table-stripe-background: rgba(255, 255, 255, 0.02);
+  --ifm-font-color-base: #e4e4e7;
+  --ifm-font-color-secondary: #a1a1aa;
+  --ifm-heading-color: #fafafa;
+  --ifm-menu-color: #a1a1aa;
+  --ifm-menu-color-active: #06c4e6;
+  --ifm-menu-color-background-active: rgba(6, 196, 230, 0.08);
+  --ifm-menu-color-background-hover: rgba(255, 255, 255, 0.04);
+  --ifm-global-border-radius: 0.625rem;
+  --docusaurus-highlighted-code-line-bg: rgba(6, 196, 230, 0.12);
 }
 
-/* No navbar on desktop. With the landing page serving as the docs index, the bar held nothing but
-   the brand, and the sidebar's own Home item is the route back to it.
-   Kept below 997px (Docusaurus's mobile breakpoint) because the mobile docs sidebar is opened from
-   the navbar's hamburger — hiding it there would strand phone readers with no navigation at all.
-   --ifm-navbar-height goes to 0 with it, or the sidebar and anchor offsets keep reserving its space. */
+/* Crisp dark surfaces for sidebar, navbar, footer, code blocks, and callouts */
+[data-theme='dark'] body {
+  background-color: #0a0a0c;
+  -webkit-font-smoothing: antialiased;
+}
+
+[data-theme='dark'] .theme-doc-sidebar-container {
+  background-color: #0d0d10;
+  border-right: 1px solid rgba(255, 255, 255, 0.07) !important;
+}
+
+[data-theme='dark'] .menu__link {
+  font-size: 0.875rem;
+  border-radius: 6px;
+}
+
+[data-theme='dark'] .navbar {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow: none;
+}
+
+[data-theme='dark'] .navbar-sidebar {
+  background-color: #0d0d10;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.65);
+}
+
+[data-theme='dark'] .navbar-sidebar__brand {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow: none;
+}
+
+[data-theme='dark'] .footer {
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+[data-theme='dark'] .prism-code {
+  background-color: #111114 !important;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+}
+
+[data-theme='dark'] code:not(.prism-code code) {
+  background-color: #18181d;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 5px;
+  padding: 0.1rem 0.35rem;
+  color: #e4e4e7;
+}
+
+[data-theme='dark'] .theme-admonition {
+  background-color: #111114;
+  border-color: rgba(255, 255, 255, 0.08);
+  border-left-width: 3px;
+  box-shadow: none;
+}
+
+[data-theme='dark'] .pagination-nav__link {
+  background-color: #111114;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+[data-theme='dark'] .pagination-nav__link:hover {
+  border-color: rgba(6, 196, 230, 0.45);
+  background-color: #15151a;
+}
+
+/* No navbar on desktop docs pages: the sidebar's own Home item is the route back to the landing page.
+   Kept below 997px so phone readers keep the hamburger menu. */
 @media (min-width: 997px) {
   :root {
     --ifm-navbar-height: 0px;
@@ -48,8 +131,7 @@
   }
 }
 
-/* Blog pages have no docs sidebar, so on desktop the navbar comes back as their only navigation
-   (Docs / Blog). html carries .blog-wrapper on every blog route. */
+/* Blog pages have no docs sidebar, so desktop keeps the navbar as navigation between Docs and Blog. */
 @media (min-width: 997px) {
   html.blog-wrapper {
     --ifm-navbar-height: 3.75rem;
@@ -60,10 +142,7 @@
   }
 }
 
-/* The landing page starts at the very top of the window now, so the doc chrome above it reads as
-   dead space: the container's standard top padding, plus a breadcrumb trail whose only entry is
-   "Home" — on the home page. Scoped to that one doc (html carries .docs-doc-id-index), so every
-   other page keeps its normal spacing and breadcrumbs. */
+/* The landing page starts at the top of the docs content column without dead breadcrumb padding. */
 .docs-doc-id-index .padding-top--md {
   padding-top: 0;
 }
@@ -72,24 +151,17 @@
   display: none;
 }
 
-/* Mobile keeps the navbar (it holds the hamburger that opens the docs sidebar), but 60px of it above
-   the hero is most of the gap there. Trim it, and drop the hero's own top padding on small screens. */
 @media (max-width: 996px) {
   :root {
-    --ifm-navbar-height: 40px;
+    --ifm-navbar-height: 44px;
   }
 
-  /* Just the hamburger. The brand repeated the mark and wordmark that the hero shows directly below
-     it, much larger — which is what made the bar read as a gap rather than as chrome. Home is still
-     reachable: it is the first item in the sidebar the hamburger opens. */
-  .navbar__brand {
+  .navbar__inner .navbar__brand {
     display: none;
   }
 }
 
-/* Figures in blog posts are plain Markdown: a bold line (`**Title**`), the image on its own line, then a single
-   italic run (`*Caption.*`). These rules set the title tight above its image and the caption tight below it,
-   smaller and muted, so the text of both is edited in the post and moves with it. */
+/* Figures in blog posts */
 .markdown p:has(> strong:only-child):has(+ p > img:only-child) {
   margin-bottom: 0.5rem;
 }
@@ -100,9 +172,7 @@
   color: var(--ifm-color-emphasis-700);
 }
 
-/* Figures in the docs: a screenshot or a recording from the web UI or the Playground, then a short caption. Written
-   as HTML (`<figure class="ds-figure">`), so an image can be given its natural width: the shots are taken at 2x, so
-   `width` is half the file's pixel width, and a narrow crop of a sidebar stays the size it is on screen. */
+/* Figures in the docs */
 .markdown figure.ds-figure {
   margin: 1.5rem 0;
 }
@@ -113,7 +183,8 @@
   margin: 0 auto;
   max-width: 100%;
   height: auto;
-  border-radius: 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .markdown figure.ds-figure video {
@@ -124,5 +195,5 @@
   margin-top: 0.5rem;
   text-align: center;
   font-size: 0.875rem;
-  color: var(--ifm-color-emphasis-700);
+  color: var(--ifm-font-color-secondary);
 }

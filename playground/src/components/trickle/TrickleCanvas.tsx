@@ -165,7 +165,7 @@ export function TrickleCanvas() {
   }, [isMobile, fitView, inset.top, inset.bottom, fitSizes]);
 
   return (
-    <div id="trickle-canvas" ref={wrap} style={{ width: '100%', height: '100%', background: '#0f0f14' }}>
+    <div id="trickle-canvas" ref={wrap} style={{ width: '100%', height: '100%', background: '#0a0a0c' }}>
       <ReactFlow
         nodes={nodes}
         edges={EDGES}
@@ -179,13 +179,13 @@ export function TrickleCanvas() {
         minZoom={0.2}
         maxZoom={3}
         proOptions={{ hideAttribution: true }}
-        style={{ background: '#0f0f14' }}
+        style={{ background: '#0a0a0c' }}
       >
-        <Background color="#2a2a35" gap={24} size={1} />
+        <Background color="#23232c" gap={24} size={1} />
         <Panel position="top-left">
           <TrickleControls />
         </Panel>
-        <Controls showInteractive={false} style={{ display: isMobile ? 'none' : undefined, background: '#1a1a1f', border: '1px solid #3f3f46', borderRadius: 6 }} />
+        <Controls showInteractive={false} style={{ display: isMobile ? 'none' : undefined, background: '#111114', border: '1px solid rgba(255, 255, 255, 0.1)', borderRadius: 8, overflow: 'hidden' }} />
       </ReactFlow>
     </div>
   );

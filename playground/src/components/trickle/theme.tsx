@@ -21,8 +21,8 @@ export const MARK_LABELS: Record<Exclude<CellMark, 'dim'>, string> = {
   removed: 'removed',
 };
 
-export const PANEL = '#18171a';
-export const BORDER = '#34333a';
+export const PANEL = '#111114';
+export const BORDER = 'rgba(255, 255, 255, 0.1)';
 export const TEXT = '#e4e4e7';
 export const MUTED = '#a1a1aa';
 export const FAINT = '#71717a';

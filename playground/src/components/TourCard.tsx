@@ -15,17 +15,20 @@ import { initialTourMode } from '@/lib/tourStorage';
 // control, at the bottom otherwise. On a short screen (a phone in landscape) it's a flat bar along the
 // bottom of the canvas, so the graph keeps most of the height.
 
+const SANS = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+const MONO = 'ui-monospace, SFMono-Regular, Menlo, monospace';
+
 // `backticks` → code, **double asterisks** → bold.
 function Copy({ text }: { text: string }) {
   return (
     <>
       {text.split('`').map((part, i) =>
         i % 2 ? (
-          <code key={i} style={{ color: '#e4e4e7', background: '#27272a', borderRadius: 3, padding: '0 4px' }}>
+          <code key={i} style={{ fontFamily: MONO, fontSize: '0.9em', color: '#e4e4e7', background: '#18181d', border: '1px solid rgba(255, 255, 255, 0.08)', borderRadius: 4, padding: '1px 5px' }}>
             {part}
           </code>
         ) : (
-          part.split('**').map((bit, j) => (j % 2 ? <strong key={`${i}-${j}`} style={{ color: '#e4e4e7' }}>{bit}</strong> : bit))
+          part.split('**').map((bit, j) => (j % 2 ? <strong key={`${i}-${j}`} style={{ color: '#fafafa', fontWeight: 600 }}>{bit}</strong> : bit))
         )
       )}
     </>
@@ -56,16 +59,15 @@ function Button({
         width: block ? '100%' : undefined,
         padding: quiet ? '0 6px' : block ? '6px 10px' : '0 14px',
         lineHeight: block ? 1.25 : undefined,
-        borderRadius: 6,
+        borderRadius: 7,
         fontSize: quiet ? 12 : 13,
         fontWeight: 600,
         cursor: 'pointer',
         fontFamily: 'inherit',
-        letterSpacing: '0.02em',
         whiteSpace: block ? 'normal' : 'nowrap',
-        background: primary ? THEME_BRAND : 'transparent',
-        color: primary ? '#0f0f14' : quiet ? '#71717a' : '#e4e4e7',
-        border: primary ? `1px solid ${THEME_BRAND}` : quiet ? '1px solid transparent' : '1px solid #3f3f46',
+        background: primary ? THEME_BRAND : quiet ? 'transparent' : '#18181d',
+        color: primary ? '#0a0a0c' : quiet ? '#71717a' : '#e4e4e7',
+        border: primary ? `1px solid ${THEME_BRAND}` : quiet ? '1px solid transparent' : '1px solid rgba(255, 255, 255, 0.12)',
       }}
     >
       {children}
@@ -105,7 +107,7 @@ let firstLoadDone = false;
 
 
 // The card's edge, given per side (see the panel style).
-const EDGE = '1px solid #3f3f46';
+const EDGE = '1px solid rgba(255, 255, 255, 0.12)';
 export function TourCard() {
   const isMobile = useIsMobile();
   const short = useIsShort() && !isMobile;
@@ -206,17 +208,17 @@ export function TourCard() {
   const panel: React.CSSProperties = {
     ...anchor,
     zIndex: 50,
-    background: '#18181d',
+    background: '#111114',
     // Each side separately (no `border` shorthand): the flat bar drops its bottom edge, and React warns when a
     // longhand is removed while the shorthand stays.
     borderTop: EDGE,
     borderLeft: EDGE,
     borderRight: EDGE,
     borderBottom: flat ? 'none' : EDGE,
-    borderRadius: flat ? '10px 10px 0 0' : 10,
-    boxShadow: flat ? '0 -8px 24px rgba(0, 0, 0, 0.5)' : '0 12px 32px rgba(0, 0, 0, 0.55)',
+    borderRadius: flat ? '12px 12px 0 0' : 12,
+    boxShadow: flat ? '0 -8px 28px rgba(0, 0, 0, 0.6)' : '0 16px 40px rgba(0, 0, 0, 0.6)',
     color: '#e4e4e7',
-    fontFamily: 'ui-monospace, SFMono-Regular, monospace',
+    fontFamily: SANS,
     outline: 'none',
   };
 
@@ -371,14 +373,14 @@ export function TourCard() {
             <div style={{ fontSize: 11, color: THEME_BRAND, marginBottom: 4 }}>{CHAPTER_TITLES[step.chapter]}</div>
           )}
           <div aria-live="polite">
-            <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 6 }}>{step.title}</div>
+            <div style={{ fontSize: 15, fontWeight: 700, letterSpacing: '-0.01em', color: '#fafafa', marginBottom: 6 }}>{step.title}</div>
             {step.body && (
-              <div style={{ fontSize: 12.5, color: '#c4c4cc', lineHeight: 1.55 }}>
+              <div style={{ fontSize: 13.5, color: '#c4c4cc', lineHeight: 1.55 }}>
                 <Copy text={step.body} />
               </div>
             )}
             {step.suggestions && (
-              <ul style={{ margin: '6px 0 0', paddingLeft: 18, listStyle: 'disc', fontSize: 12.5, color: '#c4c4cc', lineHeight: 1.55 }}>
+              <ul style={{ margin: '6px 0 0', paddingLeft: 18, listStyle: 'disc', fontSize: 13.5, color: '#c4c4cc', lineHeight: 1.55 }}>
                 {step.suggestions.map((t) => (
                   <li key={t} style={{ marginBottom: 4 }}>
                     <Copy text={t} />
@@ -387,8 +389,13 @@ export function TourCard() {
               </ul>
             )}
             {step.footer && (
-              <div style={{ fontSize: 12.5, color: '#c4c4cc', lineHeight: 1.55, marginTop: 6 }}>
+              <div style={{ fontSize: 13.5, color: '#c4c4cc', lineHeight: 1.55, marginTop: 6 }}>
                 <Copy text={step.footer} />
+              </div>
+            )}
+            {isLast && step.choices && (
+              <div style={{ fontSize: 13, fontWeight: 600, color: THEME_BRAND, marginTop: 10 }}>
+                Get your ducks in a row.
               </div>
             )}
           </div>

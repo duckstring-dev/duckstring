@@ -46,4 +46,4 @@ Lists the defined Edges, with their storage, Python and platform, address and co
 duckstring edge rm NAME
 ```
 
-Removes an Edge's definition. Each App is taken off it, so the Edge no longer serves it, and Apps the Edge ran run on the Catchment again. The files in the Edge's storage are left there. An Edge that [Shares](catchment.md#shares) are offered on can't be removed until they are. Needs full access.
+Removes an Edge's definition. Each App is taken off it, so the Edge no longer serves it, and Apps the Edge ran run on the Catchment again. The files in the Edge's storage are left there. An Edge that [Shares](catchment.md#shares) are offered on can't be removed until those Shares are removed. Needs full access.

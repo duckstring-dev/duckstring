@@ -315,7 +315,7 @@ A removed output row, or an added row whose `pk` is already in the table with di
 | `log_drops` | `bool` | `True` | Record dropped rows that carried a change (removed rows, and rows whose key is already in the table with different values) in a published `{name}__droplog` table (your columns plus `_duckstring_d` and `_duckstring_f`). |
 | `ivm`, `key_filter`, `retain_t`, `retain_n` | | | As for `.merge()`. |
 
-When the builder recomputes the whole result (see How it computes), it adds only the rows the table doesn't hold yet: by `pk`, or without one, copy for copy, so identical rows that are separate events are kept. Under `"skip_check"`, a key the table already has that arrives again with no change beside it is appended on an incremental run and left out on a recompute.
+When the builder recomputes the whole result (see [How it computes](#how-it-computes)), it adds only the rows the table doesn't hold yet: by `pk`, or without one, copy for copy, so identical rows that are separate events are kept. Under `"skip_check"`, if a key already in the table arrives again as an added row (without a matching removal in the same run), it is appended on an incremental run but omitted on a recompute.
 
 Under `"keep_prior"` and `"fail"`, a row identical to one already in the table is skipped, and two rows with the same `pk` and different values within one run raise.
 

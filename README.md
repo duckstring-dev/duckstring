@@ -1,8 +1,8 @@
 # Duckstring
 
-**Get your ducks in a row.**
+**Data pipelines and data apps, built on DuckDB.**
 
-Duckstring is an open source data engineering platform built on DuckDB. Data into the terabytes fits comfortably on a single machine, which is where DuckDB is at its best, and Duckstring provides what a pipeline needs around it: packaging and versioning, orchestration, incremental processing, a catalog and delivery. It runs the same on a laptop, on a single server, or with work spread across cloud machines.
+Duckstring is an open source data engineering and data-app platform built on DuckDB. Data into the terabytes fits comfortably on a single machine, which is where DuckDB is at its best, and Duckstring provides what production pipelines and data apps need around it: packaging and versioning, pull orchestration, incremental processing, a catalog, hosted apps, and delivery. It runs the same on a laptop, on a single server, or with work spread across cloud machines.
 
 [Documentation](https://docs.duckstring.com) · [Quickstart](https://docs.duckstring.com/quickstart) · [Playground](https://playground.duckstring.com)
 
@@ -63,6 +63,10 @@ The runtime, called the *Catchment*, is also the catalog. Each major version of 
 SELECT * FROM reports_v1.monthly_summary;
 ```
 
+## Data apps
+
+An [App](https://docs.duckstring.com/guides/building_apps) is a Pond (`type = "app"`) that serves a web frontend or service beside the data it reads. Multiple data apps share and combine the same versioned Ponds consistently, stay fresh via pull orchestration, and wake on demand or serve from the [Edge](https://docs.duckstring.com/guides/serving_apps_from_an_edge). Built-in [Records and Media](https://docs.duckstring.com/guides/records_and_media) hold user input and files that pipelines can read directly.
+
 ## Python and the command line
 
 Ripples, the steps inside a Pond, are Python functions with a DuckDB connection, so SQL, DuckDB's relation API, pandas and Arrow all work. Everything a Catchment does can be driven from the `duckstring` CLI or its HTTP API, and a web UI shows pipelines as they run.
@@ -92,7 +96,6 @@ The [Quickstart](https://docs.duckstring.com/quickstart) goes through the same s
 
 - [Local testing](https://docs.duckstring.com/guides/testing_with_puddles) against small samples of each Source, called Puddles
 - [dbt projects](https://docs.duckstring.com/guides/dbt_projects) deployed as Ponds, one step per model
-- [Apps](https://docs.duckstring.com/guides/building_apps): dashboards and small web apps, such as Streamlit or FastAPI, served by the Catchment beside the data they read and started when someone opens them
 - [Delivery](https://docs.duckstring.com/guides/delivering_with_spouts) to Postgres (incremental and exactly once), a DuckLake, S3, Azure Storage, Google Cloud Storage and local files
 - [Databricks](https://docs.duckstring.com/guides/ingesting_data#reading-from-databricks): read Unity Catalog tables and Volume files into Ponds, deliver back to Unity Catalog, and send large recomputes to a SQL warehouse
 - [Retries, alerts and Prometheus metrics](https://docs.duckstring.com/guides/monitoring_and_failures)
@@ -112,9 +115,9 @@ Ask questions, share what you're building or suggest ideas in [GitHub Discussion
 
 Duckstring is pre-1.0, so interfaces may still change between minor versions. Changes are listed in the [changelog](CHANGELOG.md).
 
-## Hosted Catchments
+## Hosted Catchments and Enterprise
 
-A hosted Catchment service is planned at [duckstring.com](https://duckstring.com). If you're interested, get in touch at [dev@duckstring.com](mailto:dev@duckstring.com).
+Interested in hosted Catchments or enterprise support? Get in touch at [contact@duckstring.com](mailto:contact@duckstring.com).
 
 ## License
 

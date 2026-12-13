@@ -11,7 +11,7 @@ from duckstring import landing
 
 A [Spout](../../guides/delivering_with_spouts.md#change-files) with `--mode changes` lands each delivery as files: for every table that changed, a file of its changes or of the whole table, then a manifest naming those files. [Change files](../formats.md#change-files) describes the layout. These functions read a destination's deliveries back, from a local path, a `/Volumes/...` path or an object-store URI.
 
-Each delivery has a **position**: its freshness as an ISO timestamp, with `#n` added for the n-th delivery again at a freshness already delivered (a resync). Positions order the deliveries. Keep the position of the last delivery you applied, and pass it back as `after`.
+Each delivery has a **position**: its freshness as an ISO timestamp, with `#n` added for a repeat delivery at a freshness already delivered (a resync). Positions order the deliveries. Keep the position of the last delivery you applied, and pass it back as `after`.
 
 ## `deliveries`
 
@@ -66,7 +66,7 @@ Deliveries combine as follows:
 
 - With a primary key, each changed key's row from the newest delivery that has it, with `_duckstring_op`: `1` with the key's row (insert or update), `-1` with its old row (delete).
 - Without one, the weights of each row summed, with `_duckstring_d` holding the sum. Rows whose weights cancel out are left out.
-- When a whole-table delivery is among them, from the newest such delivery on. `reset` is then true, and with a primary key only the `1` rows are returned.
+- When a whole-table delivery is included, combining starts from the newest whole-table delivery on. `reset` is then `True`, and with a primary key only the `1` rows are returned.
 
 Every row also carries `_duckstring_f`, the freshness of the delivery it came from (without a key, the newest of the deliveries it was combined from). On a Volume reached through the Files API, the files are fetched and loaded into a temporary table on `con`.
 
