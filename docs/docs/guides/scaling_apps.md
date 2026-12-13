@@ -78,7 +78,7 @@ A Catchment kept on a small machine can refuse Apps altogether: set `DUCKSTRING_
 
 An instance elsewhere reads what it needs directly: its Sources' published data from the data root, Records from PostgreSQL, and Media from object storage. Only requests, its output and control messages pass through the Catchment, over a connection the instance opens, so worker machines need no inbound rules. It needs:
 
-- A data root, when the App keeps `state = "local"`, and compute that runs an instance for as long as it's wanted: a pool or a dedicated VM, not Cloud Run or Container Apps (see [State](building_apps.md#state)).
+- When the App keeps `state = "local"`: a data root, and compute that keeps an instance running as long as needed (a pool or a dedicated VM, not Cloud Run or Container Apps; see [State](building_apps.md#state)).
 - Records it can reach: an external PostgreSQL, or the Catchment's own listening on an address the compute reaches (see [Reaching it from other machines](records_and_media.md#reaching-it-from-other-machines)), to which it connects over TLS and checks the certificate.
 - Media in object storage (see [Where they live](records_and_media.md#where-they-live)).
 
@@ -133,7 +133,7 @@ from duckstring import app
 app.report_load(queue.qsize() / 10)
 ```
 
-or as a response header, `X-Duckstring-Load: 0.9`, which the Catchment removes before the response reaches the browser. The newest report counts for 30 seconds, and above `[app.scale] load` (0.7) for `after` it grows the App.
+or as a response header, `X-Duckstring-Load: 0.9`, which the Catchment removes before the response reaches the browser. Each report counts for 30 seconds; if reported load stays above `[app.scale] load` (0.7) for the `after` duration, the Catchment starts another instance.
 
 ## A scaler of your own
 

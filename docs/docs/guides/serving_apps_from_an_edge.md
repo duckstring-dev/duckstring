@@ -73,8 +73,8 @@ The boot starts the App and keeps it on the current build. Everything else the C
 
 - Nobody is signed in at the Edge. Anyone who can reach `--url` can use the App, so put access control in the App or in the server in front of it.
 - [Taps](serving_apps_with_taps.md) don't run, because requests at the Edge never reach the Catchment. The App's data still follows every Run of its Sources; for data fresher than they run, give the App a [recurring Refresh](scheduling.md).
-- Files in `[app] static`, the loading page and [Media links](../reference/python/app.md#media_link) are served by the Catchment, so not at the Edge. An App whose command serves its own static files is unaffected.
+- Files in `[app] static`, the loading page and [Media links](../reference/python/app.md#media_link) are served by the Catchment and are not available at an external Edge. An App whose command serves its own static files is unaffected.
 - Instances aren't started on request or scaled by load. Run as many as you need.
 - Records and Media must be reachable from the Edge's machines: Records through [`catchment records --host`](../reference/cli/catchment.md#records), and Media in object storage. An App with Media on the Catchment's own disk can't run at the Edge; the boot stops with that reason.
 
-An Edge that implements the [Edge compute](../reference/formats.md#edge-compute) contract does all of these itself: the Catchment sends it every App's state as it changes, and it reports requests back so Taps run.
+An Edge that implements the [Edge compute](../reference/formats.md#edge-compute) contract can handle sign-in, Taps, static files, Media links and scaling itself: the Catchment sends it every App's state as it changes, and it reports requests back so Taps run.

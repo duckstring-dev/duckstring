@@ -89,6 +89,14 @@ duckstring pond deploy
 duckstring control force sales
 ```
 
+<figure class="ds-figure">
+  <video autoplay loop muted playsinline poster="/img/docs/failure-recovery.poster.png" aria-label="In the web UI, sales fails, reports is blocked downstream, and deploying a fixed sales version clears the failure and unblocks reports">
+    <source src="/img/docs/failure-recovery.webm" type="video/webm" />
+    <source src="/img/docs/failure-recovery.mp4" type="video/mp4" />
+  </video>
+  <figcaption>End-to-end recovery: <code>sales</code> fails and blocks <code>reports</code>, then deploying a fixed version clears the failure and unblocks downstream automatically.</figcaption>
+</figure>
+
 **Retry without changes**, after fixing something external such as a credential or a full disk:
 
 ```bash
@@ -146,7 +154,7 @@ Email needs an SMTP server, given in the destination (`?smtp=host:587`) or as `D
 
 By default each problem is sent once. `--renotify 6h` repeats it every six hours while it lasts. `duckstring alert log` shows recent deliveries, including ones that failed to send.
 
-A Pond's **Options** in the web UI also add alert channels for that Pond:
+You can also add alert channels for a Pond from its **Options** in the web UI:
 
 <figure class="ds-figure">
   <img src="/img/docs/alert-add.webp" alt="The Alerts section of a Pond's Options, adding a channel to a Slack webhook held in a secret" width="492" height="690" />

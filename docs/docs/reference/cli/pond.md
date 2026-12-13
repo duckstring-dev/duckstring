@@ -57,7 +57,7 @@ A Source with no definition is skipped with a warning, unless `--live`, `--as-at
 
 A Source is read through the Catchment's [query API](data.md#query) at a point in time (`--at`, and `--since` for its changes), at the major line its `[sources]` pin selects, never from its files. A definition that reads its Source with [`p.read_source`](../python/puddle.md#read_source) becomes the query, so a filter runs on the Catchment and only its rows come back.
 
-**Live Puddles.** With `--live`, nothing is copied: each run reads a Source with no definition whole, and one with a definition through its query, as it stood at the run's position. A definition that doesn't read its Source, or a Source whose definitions also write data of their own, is copied as written. The hydration time (or `--as-at`) is recorded, and the baseline reads each live Source as it stood then, so it stays close to stable without a copy. Nothing on the Catchment changes because a local run reads it: when the Catchment has since dropped a plain table's version from then, its newest version is read, with a warning. When the baseline must not change, copy instead.
+**Live Puddles.** With `--live`, nothing is copied: each run reads a Source with no definition whole, and one with a definition through its query, as it stood at the run's position. A definition that doesn't read its Source, or a Source whose definitions also write data of their own, is copied as written. The hydration time (or `--as-at`) is recorded, and the baseline reads each live Source as it stood then, so it stays consistent without copying the data. Nothing on the Catchment changes because a local run reads it: when the Catchment has since dropped a plain table's version from then, its newest version is read, with a warning. When the baseline must not change, copy instead.
 
 **History.** With `--as-at` and no `--live`, a Source with no definition is copied with its state at that time and every change since. For a definition that reads its Source, its query's result is copied at that time and its change at each later change, so the copy holds only what the definition keeps. Either way, incremental runs can then step through the Source's real history. A time a Source holds nothing from (before a merge table's oldest base, or below an append table's floor) is refused, naming the earliest allowed.
 
@@ -74,7 +74,7 @@ duckstring pond run --incremental [--next-change | --next-run | --most-recent | 
 
 Runs the Pond once on this machine against its hydrated Puddles, with no Catchment or Duck. Ripples run one at a time in dependency order, and output is written to `puddles/out/`. Inspect it with [`duckstring pond puddle`](#puddle). A Pond with Sources must be hydrated first.
 
-Without `--incremental`, it is a baseline run. It starts from an empty `puddles/out/` and from the Puddles as hydrated, dropping anything steps have written since, and runs with `pond.previous_f` unset. If `puddles/ponds/{this pond}/` exists (a Puddle of the Pond's own output), it is copied in first as the starting state, so incremental Ripples behave as they would on a later run. The run's freshness, `pond.f`, is the oldest of its Sources' freshnesses at the baseline (the time of hydration for generated Puddles).
+Without `--incremental`, it is a baseline run. It starts from an empty `puddles/out/` and from the Puddles as hydrated, dropping anything steps have written since, and runs with `pond.previous_f` set to `datetime.min` (UTC). If `puddles/ponds/{this pond}/` exists (a Puddle of the Pond's own output), it is copied in first as the starting state, so incremental Ripples behave as they would on a later run. The run's freshness, `pond.f`, is the oldest of its Sources' freshnesses at the baseline (the time of hydration for generated Puddles).
 
 With `--incremental`, the run goes on from the last one, keeping its output, as a Refresh would run it: every Source must reach a target freshness first, and `pond.previous_f` is the last run's freshness, so Ripples read the changes in between.
 
@@ -131,7 +131,7 @@ Packages the Pond project and deploys it to a Catchment. Before deploying, it re
 
 Deploying a version selects it for its major line, replacing whichever version was running there. A new major version is deployed alongside the existing ones. Redeploying the version a line is running is refused: bump the version in `pond.toml`. An [App](../pond_toml.md#app) is the exception, since nothing depends on its version: its running process is stopped, and the next request starts the new code. The Catchment rejects a deployment that breaks a `[sources]` pin; see [`pond.toml`](../pond_toml.md#sources).
 
-The Catchment's section of [`puddles.toml`](#puddlestoml), if any, is sent alongside the files, and the deploy prints the Sources the Pond reads as Puddles there. A copy of `puddles.toml` inside the files is ignored.
+If any of the Pond's Sources are deployed as [Puddles](#puddle-deploy) on that Catchment, the deploy prints them.
 
 The Catchment builds the Pond's [Python environment](../pond_toml.md#python-dependencies) if it declares one, then loads the Pond's code in it to find its Ripples. A deployment fails, and leaves any running copy of that version in place, if the environment can't be built or the code can't be imported. The error includes uv's output or the import traceback. A first deploy of a new environment can take a minute or more.
 
@@ -191,7 +191,7 @@ The line must be idle with no demand; run [`control sleep`](control.md#sleep) fi
 duckstring pond promote POND --major N [-c NAME]
 ```
 
-Makes major version `N` the one the Pond's bare name refers to in catalog SQL, switching every consumer of the bare name at once. Refused if that major doesn't publish every table currently served. See [Upgrades and Breaking Changes](../../guides/upgrades.md#queries-by-name).
+Makes major version `N` the one the Pond's bare name refers to in catalog SQL, or the major an App serves at `/apps/{name}/`. Refused if that major doesn't publish every table currently served. For an App with Records or Media, this runs the cutover: the live major stops, its data is copied into this major and `[app] migrate` runs over the copy, this major goes live, and the old major is retired (read-only until purged). The App answers `503` while the migration runs. See [Upgrades and Breaking Changes](../../guides/upgrades.md#queries-by-name) and [New major versions](../../guides/records_and_media.md#new-major-versions).
 
 ## `puddle`
 
@@ -211,7 +211,7 @@ Deploys Puddles of the Pond's Sources to a Catchment, usually one for developmen
 |---|---|---|
 | `SOURCE` | the uncovered Sources | Sources to deploy Puddles of. One already a Puddle there is replaced once you confirm. One deployed there as a Pond is refused. The Pond's own name deploys a Puddle of its own output, built from its definitions against its own name, for the Ponds that read it. |
 | `--set`, `-s` | `default` | The Puddle set to build them from. |
-| `--from` | none | The registered Catchment the Sources live on. Its address and credentials are stored on the target Catchment, which reads production on behalf of its Ducks. Without it, the definitions write the Puddles alone, and none may read its Source. |
+| `--from` | none | The registered Catchment the Sources live on. Its address and credentials are stored on the target Catchment, which reads production on behalf of its Ducks. Without it, the definitions generate the Puddles on their own, and none may call `read_source`. |
 | `--live` | off | With `--from`: read each Puddle through production's [query API](data.md#query) at the positions the Catchment moves it to, copying nothing. Its definitions are compiled to queries when it's deployed. |
 | `--as-at` | now | With `--from`: the baseline as of this time (ISO 8601). A copied Puddle also holds every change production made after it. |
 | `--force` | off | Replace Puddles already there without asking. |

@@ -52,7 +52,7 @@ The settings options override the App's [`[app]`](../pond_toml.md#app) and [`[ap
 | `--max` | `instances`: the most instances the App runs. |
 | `--concurrency` | `concurrency`: the requests and active WebSockets one instance takes. |
 | `--connections` | `connections`: the PostgreSQL connections one instance may hold. |
-| `--requests`, `--cpu`, `--memory`, `--load` | The growth thresholds, as shares from above 0 to 1. |
+| `--requests`, `--cpu`, `--memory`, `--load` | The growth thresholds, as fractions greater than 0 and at most 1. |
 
 `--clear` drops every override, back to `pond.toml`.
 

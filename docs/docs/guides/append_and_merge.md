@@ -93,9 +93,9 @@ On a base of about 100 row groups with two evenly spread columns, the share of r
 | Sorted by both | 1% | 100% |
 | Interleaved | 13% | 14% |
 
-Interleaving three columns touched about 27% for each. Every extra column dilutes the others, so list only the columns that reads filter on, most important first.
+Interleaving three columns touched about 27% for each. Every extra column dilutes the others, so list only the columns that reads filter on, most important first. To sort lexicographically by several columns instead of interleaving them, pass `interleave=False`.
 
-To sort by several columns instead, pass `interleave=False`. The interleaved key splits the data into `2**cluster_bits` cells, with the same number of bits for every column (`cluster_bits` is rounded up to a multiple of the column count). By default Duckstring picks `cluster_bits` at each compaction so that a cell is a little under one row group, which is as fine as pruning can use; set it only to fix the precision. A column with NULLs keeps its top bucket for them. On a base of more than ten million rows, the bucket boundaries are approximate quantiles, which cluster just as well and avoid sorting each column first.
+The interleaved key splits the data into `2**cluster_bits` cells, with the same number of bits for every column (`cluster_bits` is rounded up to a multiple of the column count). By default Duckstring picks `cluster_bits` at each compaction so that a cell is a little under one row group, which is as fine as pruning can use; set it only to fix the precision. A column with NULLs keeps its top bucket for them. On a base of more than ten million rows, the bucket boundaries are approximate quantiles, which cluster just as well and avoid sorting each column first.
 
 Clustering changes how the base is stored, not its contents, so it never affects the version contract. It applies whenever the base is written, which is the table's first load and each compaction after it, and it's declared on every write: leaving `cluster_by` out returns the base to primary-key order at its next compaction. Once a table is clustered by other columns, its primary-key order is gone, so if lookups by key matter too, include the key in `cluster_by`.
 
@@ -131,7 +131,7 @@ def announce_large_orders(pond):
 
 Always handle `is_full`. It's `True` on the Pond's first run, after a [rebuild](../reference/cli/control.md#rebuild), when the Pond has fallen behind the Source's retained history, and whenever the Source is a plain table that was republished. In those cases the delta is the whole current table, and treating it as a batch of new rows would double-count.
 
-A Ripple that keeps an output up to date from changes has one more case: an output that is new while the Pond isn't, because the Ripple was added to a Pond that has already run, or the table was deleted to refill it. Its delta is then only the latest window. Check [`pond.is_new`](../reference/python/trickle_io.md#is_new) beside `is_full`, and fill the output from the Source's full state:
+A Ripple that maintains an output incrementally has one more case: a new output table in a Pond that has already run (either a newly added Ripple, or a table deleted so it will be refilled). In that case `delta` holds only the latest window. Check [`pond.is_new`](../reference/python/trickle_io.md#is_new) beside `is_full`, and fill the output from the Source's full state:
 
 ```python
 @ripple

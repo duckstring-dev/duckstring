@@ -90,11 +90,12 @@ export default function Story(): ReactNode {
         <iframe ref={frame} className={styles.storyFrame} src={src} title="Duckstring in two minutes" />
       ) : (
         <button type="button" className={styles.storyPoster} onClick={play}>
+          <span className={styles.storyEyebrow}>Interactive walkthrough</span>
           <span className={styles.storyQuestion}>
             What if pipelines ran on demand from the end, instead of on a schedule from the start?
           </span>
           <span className={styles.storyPlay}>
-            ▶ Play <span className={styles.storyLength}>(2 min)</span>
+            ▶ Play story <span className={styles.storyLength}>(2 min)</span>
           </span>
         </button>
       )}

@@ -5,7 +5,7 @@ description: Pull-style Pond Execution.
 
 # Orchestration
 
-Duckstring doesn't run Ponds on schedules. Instead, you ask for the data you need with a Refresh on the Pond that holds it, usually an Outlet, and Duckstring works backwards to decide what upstream has to run. A Pond that nothing downstream is asking for never runs.
+Duckstring doesn't schedule pipelines from the start. Instead, you ask for the data you need with a Refresh on the Pond that holds it, usually an Outlet, and Duckstring works backwards to decide what upstream has to run. A Pond that nothing downstream is asking for never runs.
 
 <figure class="ds-figure">
   <video autoplay loop muted playsinline poster="/img/docs/ripple.poster.webp" aria-label="The demo pipeline in the web UI under a continuous Refresh on reports">
@@ -35,7 +35,7 @@ Duckstring pulls instead. Demand starts at the end of the pipeline and travels u
 
 ### Freshness
 
-To decide whether a Pond needs to run, Duckstring needs a way to say how current its data is. Every Pond has a **freshness**: the point in time its data reflects. For an Inlet, this is the time the data was requested. For any other Pond, it is the freshness of its oldest Source, since the output can't be more current than its oldest input.
+To decide whether a Pond needs to run, Duckstring needs a way to say how current its data is. Every Pond has a **freshness**: the point in time its data reflects. For an Inlet, this is the time its run started. For any other Pond, it is the freshness of its oldest Source, since the output can't be more current than its oldest input.
 
 ```mermaid
 flowchart LR
@@ -76,7 +76,7 @@ Duckstring notices when a step can't keep up: it is one that receives a second r
   <figcaption>A continuous Refresh set on <code>c</code> in the Playground. <code>b</code> and <code>c</code> are marked holding, and the run chart on the right, for <code>a</code>, settles at one run every 3 seconds.</figcaption>
 </figure>
 
-Every step runs once per 3 seconds, the duration of `b`. The chain is an example in the Playground: https://playground.duckstring.com/?example=chain In the Quickstart demo the slowest step is `join_lines` at 3 seconds, so under a continuous Refresh every Pond settles to running about every 3 seconds, with no work produced that nothing uses. Occasional Refreshes aren't affected, and nothing needs configuring: the pacing follows the pipeline as it is, and adapts when a step's run time changes.
+Every step runs once per 3 seconds, the duration of `b`. You can try [the chain example in the Playground](https://playground.duckstring.com/?example=chain). In the Quickstart demo, the slowest step is `join_lines` at 3 seconds, so under a continuous Refresh every Pond settles to running about every 3 seconds, with no work produced that nothing uses. Occasional Refreshes aren't affected, and nothing needs configuring: the pacing follows the pipeline as it is, and adapts when a step's run time changes.
 
 The [Playground](https://playground.duckstring.com) tour shows this on the same pipeline: under a continuous Refresh on `reports`, every Ripple settles to running every 3 seconds, and the pipeline keeps pace when the duration of `join_lines` starts to vary.
 
@@ -103,7 +103,7 @@ A Refresh can be sent once, or set to recur. Refreshes are set with `duckstring 
 
 A Pond can have any number of scheduled Refreshes and one `--every` or continuous Refresh; adding another of those replaces it. A continuous Refresh is paced to the slowest step as described above, so it keeps the data as fresh as the pipeline can make it without running anything twice.
 
-Refreshes can be placed on any Pond, but we strongly recommend placing them only on Outlets. Demand then always comes from something that genuinely consumes the data, and every Pond upstream runs only as often as its consumers need.
+Refreshes can be placed on any Pond, though placing them only on Outlets is strongly recommended. Demand then always comes from something that genuinely consumes the data, and every Pond upstream runs only as often as its consumers need.
 
 A Pond can also take a Source as optional, using whatever that Source has published without waiting for it. A Refresh builds an optional Source once, so there is something to read, but doesn't refresh it after that. If an optional Source needs to stay current, give it a Refresh of its own.
 
@@ -111,7 +111,7 @@ You can try Refreshes in the [Playground](https://playground.duckstring.com), on
 
 ## Taps
 
-Some data only needs to be fresh while someone is using it, such as a dashboard opened a few times a day. A **Tap** gives an app its own key for reading a Pond, with a limit on how old the data may be. A query through the Tap refreshes the Pond when its data is older than that, so the pipeline keeps up while the app is in use and goes quiet when it isn't, with no schedule to tune. Queries from anywhere else, such as the web UI or a notebook, never cause a run. See [Refreshing on Use with Taps](../guides/serving_apps_with_taps.md).
+Some data only needs to be fresh while someone is using it, such as a dashboard opened a few times a day. A **Tap** gives an external app its own key for reading a Pond, with a limit on how old the data may be. A query through the Tap refreshes the Pond when its data is older than that, so the pipeline keeps up while the app is in use and goes quiet when it isn't, with no schedule to tune. Queries from anywhere else, such as the web UI or a notebook, never cause a run. See [Refreshing on Use with Taps](../guides/serving_apps_with_taps.md).
 
 ## Windows
 

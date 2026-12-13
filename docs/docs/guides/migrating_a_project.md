@@ -67,7 +67,7 @@ def raw_orders(pond):
     pond.con.execute("DETACH shop")
 ```
 
-Read connection details from environment variables on the Catchment rather than writing them into the code.
+Declare credential names under `secrets` in `pond.toml` and store their values in the Catchment's secret store (or its environment) rather than writing them into the code; see [Ingesting Data](ingesting_data.md#reading-from-outside).
 
 ### Python dependencies
 

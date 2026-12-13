@@ -93,9 +93,9 @@ function bigStyle(primary: boolean): React.CSSProperties {
     textAlign: 'left',
     padding: primary ? '11px 14px' : '9px 14px',
     borderRadius: 8,
-    background: primary ? THEME_BRAND : 'transparent',
-    color: primary ? '#0f0f14' : '#e4e4e7',
-    border: primary ? `1px solid ${THEME_BRAND}` : '1px solid #3f3f46',
+    background: primary ? THEME_BRAND : '#18181d',
+    color: primary ? '#0a0a0c' : '#e4e4e7',
+    border: primary ? `1px solid ${THEME_BRAND}` : '1px solid rgba(255, 255, 255, 0.12)',
   };
 }
 
@@ -105,12 +105,12 @@ const mutedStyle: React.CSSProperties = {
   alignItems: 'center',
   minHeight: 34,
   padding: '0 11px',
-  borderRadius: 6,
+  borderRadius: 7,
   fontSize: 12,
   fontWeight: 600,
-  background: 'transparent',
-  color: '#a1a1aa',
-  border: '1px solid #34343b',
+  background: '#18181d',
+  color: '#d4d4d8',
+  border: '1px solid rgba(255, 255, 255, 0.1)',
 };
 
 const quietStyle: React.CSSProperties = {

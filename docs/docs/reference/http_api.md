@@ -37,7 +37,7 @@ A missing or unrecognised key gets `401`; a key below the route's level gets `40
 
 An [Edge](cli/edge.md#add)'s token is accepted only by that Edge's own routes under `/api/edges/{name}`, which also accept a `full` key. A [Share](cli/catchment.md#shares)'s key is accepted only by that Share's request route, which also accepts a `demand` or `full` key.
 
-A [Tap](../guides/serving_apps_with_taps.md)'s key is a fourth kind, outside the levels. It is accepted only by `/api/query`, `/api/serve/query`, `/api/serve` and its own Pond's `/freshness`, where it reads the Pond's exposed tables (as a read-level key does) and its queries may send the Pond a Refresh, and gets `403` everywhere else. It works on an open Catchment too.
+A [Tap](../guides/serving_apps_with_taps.md)'s key is a fourth kind, outside the levels. It is accepted only by `/api/query`, `/api/serve/query`, `/api/serve` and its own Pond's `/freshness`, returning `403` everywhere else. On those routes it reads the Pond's exposed tables (as a `read` key does), and its queries may send the Pond a Refresh. It works on an open Catchment too.
 
 ## Conventions
 
@@ -82,7 +82,7 @@ A connection test (`/spouts/test`, `/alerts/{name}/test`) that fails returns `20
 | POST | `/api/shares` | full | Create or update a Share. Body: `name`, `lines` (`POND@MAJOR` or `POND`), optional `store` (default: the share store followed by `/{name}`), `edge` (an Edge Share), `keep_s` and `fresh_within_s` (takes requests). The response holds a new key, once. |
 | DELETE | `/api/shares/{share}` | full | Remove a Share and delete its files, and its Edge location for an Edge Share. |
 | POST | `/api/shares/{share}/rotate` | full | A new key for a Share that takes requests, returned once. |
-| POST | `/api/shares/{share}/refresh` | the Share's key, or demand | Ask a Share's line for fresher data. Body: `pond`, `major`, optional `at`. Answers `requested`, the freshness asked of the line (`null` when it is already that fresh), `freshness`, and `deferred`: when a request for fresher data than the Share's bound allows will be asked for (`null` when none is held back). |
+| POST | `/api/shares/{share}/refresh` | the Share's key, or demand | Ask a Share's line for fresher data. Body: `pond`, `major`, optional `at`. Answers `requested`, the freshness asked of the line (`null` when it is already that fresh), `freshness`, and `deferred`: when a request held back by the Share's `fresh_within_s` bound will be sent (`null` when none is held back). |
 | GET | `/api/catchment/compute-defaults` | read | Catchment-wide compute defaults. |
 | GET | `/api/catchment/instance-types` | full | Machine types available on the Catchment's cloud: EC2 instance types, Azure VM sizes or Compute Engine machine types. |
 | POST | `/api/catchment/cloud/verify` | full | Check the cloud configuration. |
@@ -117,8 +117,8 @@ A connection test (`/spouts/test`, `/alerts/{name}/test`) that fails returns `20
 | GET | `/api/view` | read | The Pond graph, including Ponds in upstream Catchments reached through ducts. |
 | GET | `/api/lineage` | read | Observed table lineage. Parameters: `pond`, `major`, `table`, `columns`. |
 | GET | `/api/ponds/{name}/trace` | read | The run that produced some rows. Parameters: `table`, `where`. |
-| GET | `/api/ponds/{name}/freshness` | read, Tap | How fresh the Pond's data is: `freshness` (the point in time it reflects), `changed` (when its output last changed), `refreshing`, and when each table and Object last changed. Read-level keys see exposed tables only; a Tap's key, its own Pond's, without Objects. |
-| GET | `/api/ponds/{name}/reports` | read | The Pond's Run reports from `pond.report()`: its own, newest Run first (`limit`, default 50); with `f`, that Run's own report and the upstream reports it read. |
+| GET | `/api/ponds/{name}/freshness` | read, Tap | How fresh the Pond's data is: `freshness` (the point in time it reflects), `changed` (when its output last changed), `refreshing`, and when each table and Object last changed. Read-level keys see exposed tables only; a Tap's key sees only its own Pond's exposed tables, without Objects. |
+| GET | `/api/ponds/{name}/reports` | read | The Pond's Run reports from `pond.report()`: its own, newest Run first (`limit`, default 50); with the `f` query parameter (a Run's freshness), that Run's own report and the upstream reports it read. |
 
 ### Refreshes and windows
 
@@ -129,7 +129,7 @@ A connection test (`/spouts/test`, `/alerts/{name}/test`) that fails returns `20
 | POST | `/api/ponds/{name}/refreshes` | demand | Add a recurring Refresh. Body: `every_seconds` (0 is continuous), `continuous`, `start`, `days`, `until`, `name`. |
 | POST | `/api/ponds/{name}/refreshes/{refresh_name}/remove` | demand | Remove a recurring Refresh. |
 | GET | `/api/puddles` | read | The Puddles on this Catchment. |
-| POST | `/api/puddles` | full | Deploy Puddles. Multipart: `bundle` (a Pond project, zipped) and `spec` (JSON: `sources`, `set`, `live`, `as_at`, `origin` with `name`, `url` and `headers`, and `force`). A Puddle already there is a 409 listing them in `detail.replace`, unless `force`. |
+| POST | `/api/puddles` | full | Deploy Puddles. Multipart: `bundle` (a Pond project, zipped) and `spec` (JSON: `sources`, `set`, `live`, `as_at`, `origin` with `name`, `url` and `headers`, and `force`). If any of those Puddles already exist, returns `409` listing them in `detail.replace`, unless `force` is set. |
 | POST | `/api/ponds/{name}/puddles/hydrate` | full | Build the Puddles the Pond reaches again and run from the new baseline. Body: `as_at`, and `origin` to read another Catchment. |
 | POST | `/api/ponds/{name}/puddles/rewind` | full | Go back to the Puddle baseline and run from it. |
 | POST | `/api/ponds/{name}/puddles/refresh` | demand | Move the Puddles to a target and refresh at it. Body: `target` (`next-change`, `next-run` or `most-recent`) or `to`. |

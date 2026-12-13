@@ -45,14 +45,22 @@ A Tap belongs to one major version of the Pond, the highest deployed unless you 
 
 ## Choosing how fresh
 
-`--fresh-within` is required: choose the oldest data the app can show. A query through a Tap sends a Refresh when the newest request on the Pond, or with none waiting the Pond's freshness, is at least `--fresh-within` old. This is the clock a recurring `--every` Refresh uses (see [Scheduling](scheduling.md#every-day-or-every-n)), checked when a query arrives instead of on a timer:
+`--fresh-within` is required: choose the oldest data the app can show. A query through a Tap sends a Refresh if the Pond's data is at least `--fresh-within` old (or, when a Refresh is already waiting on the Pond, if that newest request is at least `--fresh-within` old). This is the clock a recurring `--every` Refresh uses (see [Scheduling](scheduling.md#every-day-or-every-n)), checked when a query arrives instead of on a timer:
 
 - `--fresh-within 1d` refreshes the Pond at most once a day while the app is in use, and not at all while it isn't.
 - The Refresh asks for data no older than `--fresh-within`, so it stops at any Pond upstream that is already that fresh. An app on a small Pond that reads from a pipeline refreshed daily, with `--fresh-within 1d`, runs only that small Pond, on the pipeline's latest data.
 - Any other refresh of the Pond counts, whether manual, recurring or from a Sink, so a Tap never adds a run that something else already covered.
 - `--fresh-within 0` refreshes on every query, back to the pipeline's Inlets, since nothing upstream is ever that fresh. A request already waiting for the Pond to start a run covers the queries after it, and the pacing described in [Orchestration](../concepts/orchestration.md#throttling-to-the-bottleneck) applies as for any frequent Refresh, so a busy app can't make the pipeline run faster than its slowest step allows. While the app is in use, that is a [continuous Refresh](scheduling.md#as-fresh-as-possible).
 
-A query is always answered at once from the data already published, and the Refresh it sends lands for the queries after it. While queries keep coming, the data an app sees is at most `--fresh-within` plus the pipeline's run time old.
+A query is always answered at once from the data already published, and the Refresh it sends lands for the queries after it. While queries keep coming, the data an app sees is never older than `--fresh-within` plus the pipeline's run time.
+
+<figure class="ds-figure">
+  <video autoplay loop muted playsinline poster="/img/docs/tap-refresh.poster.png" aria-label="An idle Catchment pipeline with a Tap on reports receives a query over /api/query, returns immediately with published data, refreshes the pipeline upstream and downstream, and returns to idle">
+    <source src="/img/docs/tap-refresh.webm" type="video/webm" />
+    <source src="/img/docs/tap-refresh.mp4" type="video/mp4" />
+  </video>
+  <figcaption>A query through the <code>dashboard</code> Tap returns immediately from published data and wakes the idle pipeline behind it. Once fresh, every Pond settles back to idle.</figcaption>
+</figure>
 
 ## Checking freshness
 
@@ -114,7 +122,7 @@ duckstring refresh tap ls reports
 
 ```
  Name       Fresh within  Last query  Queries  Refreshes
- dashboard  1h            2m ago      214      9
+ dashboard  5m            2m ago      214      9
 ```
 
 The Queries and Refreshes columns show how often the app reads and how often it actually caused a run. The same counts are on `/metrics` as `duckstring_tap_queries_total` and `duckstring_tap_refreshes_total`, and the web UI lists a Pond's Taps at the foot of its Refresh section, where clicking one shows these details:

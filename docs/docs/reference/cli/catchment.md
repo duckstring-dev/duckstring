@@ -209,7 +209,7 @@ A Share keeps some of this Catchment's Pond lines in a store that other Catchmen
 ### `share add`
 
 ```bash
-duckstring catchment share add NAME POND[@MAJOR]... [-c NAME] [--store URI] [--edge EDGE] [--keep D]
+duckstring catchment share add SHARE POND[@MAJOR]... [-c CATCHMENT] [--store URI] [--edge EDGE] [--keep D]
                                [--requests --fresh-within D]
 ```
 
@@ -221,7 +221,7 @@ Defines a Share, or changes one, replacing its lines and settings. A Pond named 
 | `--edge`, `-e` | Offer it on this [Edge](edge.md), making it an Edge Share. After every Run, the Share is also copied to the Edge's storage, under `shares/NAME`, for Catchments anywhere to read. |
 | `--keep` | How long the store keeps a file the Pond no longer publishes, for readers still copying it. Default `1h`. |
 | `--requests` | The Share takes requests for fresher data from the Catchments drawing it. A request runs this Catchment's pipeline as a [Refresh](refresh.md) of the line does. The first time a Share takes requests, its key is printed, once: only a hash of it is kept. |
-| `--fresh-within`, `-f` | Needed with `--requests`: a request asks for data no older than this at most, so requests never make the pipeline run more often than this. `0` lets every request ask for data as fresh as it wants. |
+| `--fresh-within`, `-f` | Needed with `--requests`: caps how fresh a request can ask for, so requests never ask for data fresher than this age (and never make the pipeline run more often than this). `0` lets every request ask for data as fresh as it wants. |
 
 Without `--requests`, a Share holds whatever its lines' own Refreshes produce. Changing a Share to take no requests discards its key.
 
@@ -236,7 +236,7 @@ Lists the Shares, with their stores and each line's freshness as copied. Store U
 ### `share rm`
 
 ```bash
-duckstring catchment share rm NAME [-c NAME]
+duckstring catchment share rm SHARE [-c CATCHMENT]
 ```
 
 Removes a Share and deletes its files from its store, and from its Edge for an Edge Share, so Catchments drawing it stop receiving data. Needs full access.
@@ -244,7 +244,7 @@ Removes a Share and deletes its files from its store, and from its Edge for an E
 ### `share rotate`
 
 ```bash
-duckstring catchment share rotate NAME [-c NAME]
+duckstring catchment share rotate SHARE [-c CATCHMENT]
 ```
 
 Replaces the key of a Share that takes requests and prints the new one, once. The old key stops working at once. Needs full access.
@@ -266,7 +266,7 @@ Creates a duct from the registered Catchment `UPSTREAM` into the consuming Catch
 ### `duct share`
 
 ```bash
-duckstring catchment duct share NAME STORE [-c NAME] [--via URI] [--request URL --key REF] [--sync]
+duckstring catchment duct share DUCT STORE [-c CATCHMENT] [--via URI] [--request URL --key REF] [--sync]
 ```
 
 Creates a Share Duct, which draws from a [Share](#shares) instead of a Catchment. `STORE` is the Share's store, as an object-store URI (such as `s3://bucket/shares/open?key_id=${secret:KEY}&secret=${secret:SECRET}`) or an absolute path, with credentials as [references](../formats.md#credential-references). The Share is read straight from there, so the Catchment that shares it is never called and neither side keeps the other awake. `NAME` is how the other duct commands refer to it, and `--sync` draws every line the Share holds.
@@ -280,7 +280,7 @@ The Share is read every 10 seconds while a Draw waits on it, and otherwise every
 ### `duct check`
 
 ```bash
-duckstring catchment duct check NAME [-c NAME]
+duckstring catchment duct check DUCT [-c CATCHMENT]
 ```
 
 Reads a Share Duct's Share now, rather than at its next check. For a notification that the Share has changed, such as an object store's write event.

@@ -24,8 +24,9 @@ import { JoinGrid } from '../trickle/JoinGrid';
 // skip goes straight to the next line (the end, from the last), back to the one before. A jump replays the lines
 // before it off screen (jumpCtx), so tapping skip shows every line, just faster.
 
+const SANS = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
 const MONO = 'ui-monospace, SFMono-Regular, monospace';
-const BG = '#0f0f14';
+const BG = '#0a0a0c';
 const NAV = 44; // back and skip: thumb-sized, in the bottom corners
 const NAV_INSET = 10;
 const DOCK_BOTTOM = 10;
@@ -506,10 +507,12 @@ function StoryInner() {
           position: 'fixed',
           left: 0,
           top: 0,
-          color: '#f4f4f5',
+          color: '#fafafa',
+          fontFamily: SANS,
           fontSize: fs,
           fontWeight: 700,
-          lineHeight: 1.4,
+          letterSpacing: '-0.015em',
+          lineHeight: 1.38,
           textAlign: 'center',
           opacity: 0,
           transformOrigin: '50% 50%',
@@ -595,24 +598,24 @@ function StoryInner() {
         >
           {/* Who it's for, on its own (embedded, the landing page around it says so). */}
           {!embedded && (
-            <div data-testid="story-label" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, textAlign: 'center' }}>
+            <div data-testid="story-label" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, textAlign: 'center', fontFamily: SANS }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src="/logo.svg" alt="" width={Math.round(fs * 2.2)} height={Math.round(fs * 2.2)} />
-                <span style={{ color: '#f4f4f5', fontWeight: 700, fontSize: fs * 1.5 }}>Duckstring</span>
+                <span style={{ color: '#fafafa', fontWeight: 700, letterSpacing: '-0.02em', fontSize: fs * 1.5 }}>Duckstring</span>
               </div>
-              <div style={{ color: '#a1a1aa', fontSize: Math.max(12, fs * 0.85) }}>DuckDB Data Engineering</div>
+              <div style={{ color: '#a1a1aa', fontSize: Math.max(12, fs * 0.85) }}>Data pipelines and data apps on DuckDB</div>
             </div>
           )}
           {/* What it's about, before anyone commits two minutes to it (the landing page's poster says the same). */}
           <div
             data-testid="story-opening"
-            style={{ fontSize: fs * 1.25, fontWeight: 700, lineHeight: 1.4, textAlign: 'center', color: '#f4f4f5', maxWidth: Math.min(w - 32, fs * 30) }}
+            style={{ fontFamily: SANS, fontSize: fs * 1.25, fontWeight: 600, letterSpacing: '-0.02em', lineHeight: 1.35, textAlign: 'center', color: '#fafafa', maxWidth: Math.min(w - 32, fs * 30) }}
           >
             {STORY_LINES.question}
           </div>
           <button data-testid="story-play" onClick={() => start(false)} style={bigButton(true)}>
-            ▶ Play <span style={{ fontWeight: 400, opacity: 0.75 }}>(2 min)</span>
+            ▶ Play <span style={{ fontWeight: 500, opacity: 0.78 }}>(2 min)</span>
           </button>
         </div>
       )}
@@ -624,17 +627,21 @@ function StoryInner() {
             position: 'absolute',
             left: 0,
             right: 0,
-            top: `calc(50% + ${Math.max(44, fs * 3)}px)`,
+            top: `calc(50% + ${Math.max(40, fs * 2.8)}px)`,
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
-            gap: 12,
+            gap: 10,
             padding: '0 16px',
+            fontFamily: SANS,
             opacity: ending ? 1 : 0,
             transition: 'opacity 500ms ease',
           }}
         >
-          <div data-testid="story-pitch" style={{ fontSize: 13, lineHeight: 1.5, color: '#a1a1aa', textAlign: 'center', maxWidth: 460 }}>
+          <div data-testid="story-tagline" style={{ fontSize: Math.max(15, fs * 0.95), fontWeight: 700, letterSpacing: '-0.015em', color: THEME_BRAND, textAlign: 'center' }}>
+            Get your ducks in a row.
+          </div>
+          <div data-testid="story-pitch" style={{ fontSize: 13.5, lineHeight: 1.5, color: '#a1a1aa', textAlign: 'center', maxWidth: 460 }}>
             {embedded ? 'Play with this now in the Playground simulator.' : 'Play with this now in the Playground simulator, or check out the project site.'}
           </div>
           <div style={{ display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: 10 }}>
@@ -673,16 +680,16 @@ function StoryInner() {
 
 function bigButton(primary: boolean): React.CSSProperties {
   return {
-    fontFamily: MONO,
-    fontSize: 15,
-    fontWeight: 700,
-    padding: '11px 18px',
+    fontFamily: SANS,
+    fontSize: 14,
+    fontWeight: 600,
+    padding: '10px 18px',
     borderRadius: 8,
     cursor: 'pointer',
     textDecoration: 'none',
-    background: primary ? THEME_BRAND : 'rgba(24,24,27,0.9)',
+    background: primary ? THEME_BRAND : 'rgba(17,17,20,0.92)',
     color: primary ? BG : '#e4e4e7',
-    border: primary ? `1px solid ${THEME_BRAND}` : '1px solid #3f3f46',
+    border: primary ? `1px solid ${THEME_BRAND}` : '1px solid rgba(255, 255, 255, 0.14)',
   };
 }
 

@@ -251,7 +251,7 @@ DUCKSTRING_FLOCK_DATABRICKS_WAREHOUSE=1a2b3c4d5e6f7a8b
 DUCKSTRING_FLOCK_DATABRICKS_VOLUME=/Volumes/main/duckstring/flock
 ```
 
-When no Databricks credentials are set (`DATABRICKS_TOKEN`, or `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET`, as secrets or environment variables), a Duck working with an `azuredatabricks.net` workspace asks its Azure identity for a Microsoft Entra token for Azure Databricks. Container Apps Ducks use the Duck identity, whose client id the Catchment gives each one, and VM Ducks the one identity assigned to the VM. The token and the Flock's Databricks engine both come with the `azure` extra, which the `-azure` Duck image includes. A Pond running on the Catchment's own machine signs in as the Catchment's identity, which then needs the same access.
+When no Databricks credentials are set (`DATABRICKS_TOKEN`, or `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET`, as secrets or environment variables), a Duck working with an `azuredatabricks.net` workspace asks its Azure identity for a Microsoft Entra token for Azure Databricks. Container Apps Ducks use the Duck identity (passed as a client id by the Catchment), and VM Ducks use the managed identity assigned to the VM. The token and the Flock's Databricks engine both come with the `azure` extra, which the `-azure` Duck image includes. A Pond running on the Catchment's own machine signs in as the Catchment's identity, which then needs the same access.
 
 DuckDB stays the authority on results: Databricks only gets constructs measured to agree with DuckDB, and every result is cast to DuckDB's schema and checked against a local recompute of a sample before it's used. [Offloading Large Recomputes](offloading_large_recomputes.md#databricks) has the detail.
 
@@ -260,7 +260,7 @@ DuckDB stays the authority on results: Databricks only gets constructs measured 
 An App whose `pond.toml` sets `duck` runs its extra instances on Container Apps or VMs, as a Pond's Ducks do (see [Scaling Apps](scaling_apps.md#instances-on-other-compute)). Instances need the same routes as Ducks, plus their App's data:
 
 - Media in Azure storage, set before any App keeps Media, such as `duckstring catchment media --use abfss://apps@acmelake.dfs.core.windows.net/media`.
-- Records they can reach. A Catchment running as a Container App serves only its HTTP port, so keep Records in Azure Database for PostgreSQL there, reachable from the Ducks' environment or subnet. A Catchment on a VM can serve its own: set `duckstring catchment records --listen 0.0.0.0 --host` to the VM's private address. A VNet's default security rules already let the Container Apps environment's subnet reach it; if yours are tighter, allow that subnet in on the Records port, which `duckstring catchment records` shows.
+- Records they can reach. A Catchment running as a Container App serves only its HTTP port, so keep Records in Azure Database for PostgreSQL there, reachable from the Ducks' environment or subnet. A Catchment on a VM can serve its own: run `duckstring catchment records --listen 0.0.0.0 --host <private-address>`. A VNet's default security rules already let the Container Apps environment's subnet reach it; if yours are tighter, allow that subnet in on the Records port shown by `duckstring catchment records`.
 
 ## Where data goes
 
