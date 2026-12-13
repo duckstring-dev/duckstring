@@ -636,6 +636,8 @@ function StoryInner() {
             fontFamily: SANS,
             opacity: ending ? 1 : 0,
             transition: 'opacity 500ms ease',
+            // Full width: let taps through to back and skip in the corners, which it reaches on a short screen.
+            pointerEvents: 'none',
           }}
         >
           <div data-testid="story-tagline" style={{ fontSize: Math.max(15, fs * 0.95), fontWeight: 700, letterSpacing: '-0.015em', color: THEME_BRAND, textAlign: 'center' }}>
@@ -644,7 +646,7 @@ function StoryInner() {
           <div data-testid="story-pitch" style={{ fontSize: 13.5, lineHeight: 1.5, color: '#a1a1aa', textAlign: 'center', maxWidth: 460 }}>
             {embedded ? 'Play with this now in the Playground simulator.' : 'Play with this now in the Playground simulator, or check out the project site.'}
           </div>
-          <div style={{ display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: 10 }}>
+          <div style={{ display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: 10, pointerEvents: 'auto' }}>
             <button
               data-testid="story-replay"
               onClick={() => {
