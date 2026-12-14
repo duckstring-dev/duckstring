@@ -45,11 +45,11 @@ export function SecretsMenu({ onClose }: { onClose: () => void }) {
     <div
       style={{
         marginTop: 8,
-        background: '#15151a',
-        border: '1px solid #27272a',
+        background: '#0f131b',
+        border: '1px solid rgba(203, 213, 225, 0.14)',
         borderRadius: 8,
-        padding: '9px 12px',
-        fontFamily: 'ui-monospace, SFMono-Regular, monospace',
+        padding: '10px 12px',
+        fontFamily: "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
         minWidth: 168,
       }}
     >

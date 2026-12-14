@@ -54,8 +54,8 @@ export function ConfirmDialog({ opts, onClose }: { opts: ConfirmOpts; onClose: (
       onClick={() => !busy && onClose()}
       style={{
         position: 'fixed', inset: 0, zIndex: 2000, display: 'flex', alignItems: 'center',
-        justifyContent: 'center', background: 'rgba(9, 9, 11, 0.72)', padding: 16,
-        fontFamily: 'ui-monospace, SFMono-Regular, monospace',
+        justifyContent: 'center', background: 'rgba(7, 9, 12, 0.78)', backdropFilter: 'blur(4px)', padding: 16,
+        fontFamily: "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
       }}
     >
       <div
@@ -63,8 +63,8 @@ export function ConfirmDialog({ opts, onClose }: { opts: ConfirmOpts; onClose: (
         role="alertdialog"
         aria-label={opts.title}
         style={{
-          background: '#101014', border: '1px solid #3f3f46', borderRadius: 10,
-          width: 'min(440px, 92vw)', padding: '18px 18px 16px', boxShadow: '0 10px 40px rgba(0,0,0,0.5)',
+          background: '#0f131b', border: '1px solid rgba(203, 213, 225, 0.16)', borderRadius: 10,
+          width: 'min(440px, 92vw)', padding: '18px 18px 16px', boxShadow: '0 20px 50px rgba(0,0,0,0.6)',
         }}
       >
         <div style={{ fontSize: 13.5, fontWeight: 700, color: '#e4e4e7', marginBottom: 8 }}>{opts.title}</div>

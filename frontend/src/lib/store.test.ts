@@ -12,6 +12,7 @@ import {
   formatAge,
   formatDuration,
   nodeFill,
+  resolveInitialPipeline,
   stateColor,
 } from './store';
 import type { NodeView } from './types';
@@ -76,4 +77,25 @@ describe('consumeEdgeColor', () => {
 describe('nodeFill', () => {
   it('is the rim colour washed at the fill alpha', () =>
     expect(nodeFill('#ff0000')).toBe('#ff000017'));
+});
+
+describe('resolveInitialPipeline', () => {
+  const groups = [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }];
+
+  it('defaults to the first (largest) pipeline on fresh load when multiple subgraphs exist', () => {
+    expect(resolveInitialPipeline(groups, null)).toBe('p1');
+  });
+
+  it('returns null when only one pipeline exists', () => {
+    expect(resolveInitialPipeline([{ id: 'p1' }], null)).toBeNull();
+  });
+
+  it('restores a saved specific pipeline or saved All choice', () => {
+    expect(resolveInitialPipeline(groups, 'p2')).toBe('p2');
+    expect(resolveInitialPipeline(groups, '__all__')).toBeNull();
+  });
+
+  it('falls back to the first pipeline if the saved pipeline disappeared', () => {
+    expect(resolveInitialPipeline(groups, 'deleted_pipe')).toBe('p1');
+  });
 });

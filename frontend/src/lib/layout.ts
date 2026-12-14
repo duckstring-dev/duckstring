@@ -1,16 +1,21 @@
-import dagre from '@dagrejs/dagre';
 import type { Node, Edge } from '@xyflow/react';
 import type { PondId, RippleId, Pond, Ripple, ViewPayload } from './types';
 import { computeRemote, assembleRemote } from './lineage';
+import {
+  computePcbLayout,
+  shiftPcbRoute,
+  POND_PCB_CONFIG,
+  RIPPLE_PCB_CONFIG,
+  type PcbEdgeInput,
+  type PcbEdgeRoute,
+  type PcbNodeInput,
+  type PcbPin,
+} from './pcb';
 
-const MIN_RIPPLE_W = 200;
-const RIPPLE_H = 80;
+const MIN_RIPPLE_W = 168;
+const RIPPLE_H = 50;
 
-// Width of the demand + freshness stats line, estimated from its live contents so the box can grow
-// as run counts and ages get longer. Mirrors the layout of PondNode/RippleNode's second line:
-//   [● dot][≤box]  ↑{startAge} ({startCount})  ✓{endAge} ({endCount})
-// `pushAge` is the formatted push-target age, or null for the "≤—" placeholder. `pad` is the node's
-// horizontal padding. Rounded up to a multiple of 8 so small age changes don't jitter the layout.
+// Retained for backwards compatibility; node widths are derived from stable identity/name.
 export function statsLineWidth(opts: {
   demandAge: string | null;
   startAge: string;
@@ -19,23 +24,22 @@ export function statsLineWidth(opts: {
   endCount: number;
   pad: number;
 }): number {
-  const CH11 = 6.7; // monospace char px at fontSize 11
-  const CH9 = 5.5; // at fontSize 9 (the ≤ box)
+  const CH11 = 6.7;
+  const CH9 = 5.5;
   const boxText = opts.demandAge != null ? `≤${opts.demandAge}` : '≤—';
-  const demand = boxText.length * CH9 + 8; // padding 3*2 + border 1*2
+  const demand = boxText.length * CH9 + 8;
   const start = `↑${opts.startAge} (${opts.startCount})`.length * CH11;
   const end = `✓${opts.endAge} (${opts.endCount})`.length * CH11;
-  const total = demand + 6 /* gap */ + start + 6 /* gap */ + end + opts.pad + 4 /* slack */;
+  const total = demand + 6 + start + 6 + end + opts.pad + 4;
   return Math.ceil(total / 8) * 8;
 }
 
-// Width sized to fit the ripple name on its own line; floored to its live stats line.
 function rippleWidth(r: Ripple, floor = 0): number {
-  const nameW = r.name.length * 7.2; // ~13px monospace
-  return Math.max(MIN_RIPPLE_W, floor, Math.ceil(nameW + 20 /* padding */));
+  const nameW = r.name.length * 7.6 + 54;
+  return Math.max(MIN_RIPPLE_W, floor, Math.ceil(nameW));
 }
 
-const EXTERNAL_H = 56;
+const EXTERNAL_H = 52;
 
 // An external source's label: an App line's data reads as "feedback v1", anything else as written.
 export function externalLabel(ext: string): string {
@@ -49,28 +53,53 @@ export function externalApp(ext: string): { name: string; major: number } | null
   return m ? { name: m[1], major: Number(m[2]) } : null;
 }
 
-// Minimum pond width to fit its name on the title line (the stats line is floored separately).
-function pondNameWidth(name: string): number {
-  return Math.ceil(name.length * 8.2 + 24 /* padding */); // ~13px bold monospace
+function pondDisplayName(p: Pond): string {
+  if (p.isSpout) return p.name.split('#').slice(1).join('#') || p.name;
+  if (p.isCopy) {
+    const parts = p.name.split(':');
+    if (parts.length >= 3) return `${parts.slice(2).join(':')} → ${parts[1]}`;
+  }
+  return p.name;
 }
-const POND_PAD_TOP = 68; // header area above the ripples (also the height of a ripple-less Pond)
-const POND_PAD_SIDE = 24;
-const POND_PAD_BOTTOM = 24;
-// A Pond is always at least as wide as one ripple plus its side margins — the floor a single-ripple
-// Pond would have. Applied even to a Pond with no ripples (a Draw) so it doesn't render narrower.
-const MIN_POND_W = MIN_RIPPLE_W + POND_PAD_SIDE * 2;
-const MIN_POND_H = 120;
 
-// The demand strip: a Pond's recurring Refreshes and Taps, one per line, joined to the bottom of its box so
-// the layout makes room for it (the box grows taller, and wider for a long name).
+function pondNameWidth(name: string, extra = 0): number {
+  return Math.ceil(name.length * 7.8 + 72 + extra);
+}
+
+// Horizontal (LR) Pond anatomy: top title+action bar + snug left indicator sidebar + right Ripple bay (expands right).
+export const POND_LR_TITLE_H = 38;
+export const POND_LR_SIDEBAR_W = 86;
+export const POND_LR_COLLAPSED_H = 108;
+const POND_LR_BAY_PAD_L = 22;
+const POND_LR_BAY_PAD_R = 16;
+const POND_LR_BAY_PAD_Y = 14;
+
+/**
+ * Compute the snug left vertical sidebar width for a Pond in LR mode.
+ * Floor (86px) comfortably fits the longest status indicator with its dot (`● blocked` / `● running`)
+ * without truncation or width oscillation, and widens dynamically for long version strings.
+ */
+export function pondSidebarWidth(version?: string | null): number {
+  const verW = version ? Math.ceil((version.length + 1) * 6.4) : 0;
+  return Math.max(60, verW) + 26;
+}
+
+// Vertical (TB) Pond anatomy: top info/action bar + bottom Ripple bay (expands down, no sidebar).
+export const POND_TB_HEADER_H = 58;
+export const POND_TB_COLLAPSED_BAY_H = 40;
+const POND_TB_BAY_PAD_TOP = 22;
+const POND_TB_BAY_PAD_BOT = 16;
+const POND_TB_BAY_PAD_X = 18;
+const MIN_POND_TB_W = 196;
+
 export const STRIP_LINE_H = 18;
-export const STRIP_PAD = 6; // above and below the lines
+export const STRIP_PAD = 6;
 export function demandStripHeight(lines: number): number {
   return lines > 0 ? lines * STRIP_LINE_H + STRIP_PAD * 2 : 0;
 }
 function demandStripWidth(lines: string[]): number {
-  const CH11 = 6.7; // monospace char px at fontSize 11
-  return Math.ceil(Math.max(0, ...lines.map((l) => l.length * CH11)) + 24 /* padding */);
+  const CH11 = 6.5;
+  return Math.ceil(Math.max(0, ...lines.map((l) => l.length * CH11)) + 36);
 }
 
 interface LayoutResult {
@@ -78,266 +107,377 @@ interface LayoutResult {
   edges: Edge[];
 }
 
-// Per-node minimum content widths (px), derived from live state in DagCanvas so boxes grow to fit
-// their stats line. Both maps are optional/sparse; missing entries fall back to name-based sizing.
 export interface ContentFloors {
   ripples?: Record<RippleId, number>;
   ponds?: Record<PondId, number>;
 }
 
+interface RippleBoard {
+  nodes: Record<RippleId, { x: number; y: number; width: number; height: number; inPins: PcbPin[]; outPins: PcbPin[] }>;
+  edges: PcbEdgeRoute[];
+  /** Raw Ripple PCB content width/height (0 when collapsed or no Ripples). */
+  innerWidth: number;
+  innerHeight: number;
+  /** Resulting outer Pond minimum width and body height. */
+  width: number;
+  height: number;
+}
+
 function buildRippleLayout(
-  pondId: PondId,
+  pond: Pond,
   ripples: Record<RippleId, Ripple>,
   rippleFloors?: Record<RippleId, number>,
   direction: 'LR' | 'TB' = 'LR',
-  collapsed = false
-): {
-  positions: Record<RippleId, { x: number; y: number }>;
-  widths: Record<RippleId, number>;
-  width: number;
-  height: number;
-} {
-  const pondRipples = collapsed ? [] : Object.values(ripples).filter((r) => r.pondId === pondId);
+  collapsed = false,
+  sidebarW = POND_LR_SIDEBAR_W,
+): RippleBoard {
+  const allPondRipples =
+    pond.isApp || pond.isDraw || pond.isSpout || pond.isCopy
+      ? []
+      : Object.values(ripples).filter((r) => r.pondId === pond.id);
+  const vertical = direction === 'TB';
 
-  if (pondRipples.length === 0) {
-    // A ripple-less Pond (a Draw, or a collapsed Pond) is just its header — no ripple area or
-    // bottom padding.
-    return { positions: {}, widths: {}, width: MIN_POND_W, height: POND_PAD_TOP };
+  if (allPondRipples.length === 0) {
+    return vertical
+      ? { nodes: {}, edges: [], innerWidth: 0, innerHeight: 0, width: MIN_POND_TB_W, height: POND_TB_HEADER_H + 4 }
+      : { nodes: {}, edges: [], innerWidth: 0, innerHeight: 0, width: sidebarW + 24, height: POND_LR_COLLAPSED_H };
   }
 
-  const widths: Record<RippleId, number> = {};
-  for (const r of pondRipples) widths[r.id] = rippleWidth(r, rippleFloors?.[r.id] ?? 0);
-
-  const g = new dagre.graphlib.Graph();
-  // TB: tighter gaps — the vertical flow is rank-to-rank (ranksep) and siblings sit
-  // side by side (nodesep), which is what widens the pond on a narrow screen.
-  const gaps = direction === 'TB' ? { ranksep: 32, nodesep: 24 } : { ranksep: 60, nodesep: 40 };
-  g.setGraph({ rankdir: direction, ...gaps, marginx: 0, marginy: 0 });
-  g.setDefaultEdgeLabel(() => ({}));
-
-  for (const r of pondRipples) {
-    g.setNode(r.id, { width: widths[r.id], height: RIPPLE_H });
+  if (collapsed) {
+    if (vertical) {
+      const dotRows = Math.max(1, Math.ceil(Math.min(allPondRipples.length, 24) / 10));
+      const bayH = POND_TB_COLLAPSED_BAY_H + (dotRows - 1) * 16;
+      return {
+        nodes: {},
+        edges: [],
+        innerWidth: 0,
+        innerHeight: 0,
+        width: MIN_POND_TB_W,
+        height: POND_TB_HEADER_H + bayH,
+      };
+    }
+    // Horizontal collapsed: dots fill vertically (4 per column) then wrap right.
+    const dotCols = Math.max(1, Math.ceil(Math.min(allPondRipples.length, 16) / 4));
+    const bayW = Math.max(50, 22 + dotCols * 16 + 12);
+    return {
+      nodes: {},
+      edges: [],
+      innerWidth: 0,
+      innerHeight: 0,
+      width: sidebarW + bayW,
+      height: POND_LR_COLLAPSED_H,
+    };
   }
-  for (const r of pondRipples) {
+
+  const pcbNodes: PcbNodeInput[] = allPondRipples.map((r) => ({
+    id: r.id,
+    minWidth: rippleWidth(r, rippleFloors?.[r.id] ?? 0),
+    minBodyHeight: RIPPLE_H,
+  }));
+
+  const pcbEdges: PcbEdgeInput[] = [];
+  for (const r of allPondRipples) {
     for (const pid of r.parents) {
-      if (ripples[pid]?.pondId === pondId) {
-        g.setEdge(pid, r.id);
+      if (ripples[pid]?.pondId === pond.id) {
+        pcbEdges.push({ id: `re-${pid}-${r.id}`, source: pid, target: r.id });
       }
     }
   }
 
-  dagre.layout(g);
+  const board = computePcbLayout(pcbNodes, pcbEdges, { ...RIPPLE_PCB_CONFIG, direction });
 
-  const positions: Record<RippleId, { x: number; y: number }> = {};
-  let maxX = 0;
-  let maxY = 0;
-
-  for (const r of pondRipples) {
-    const n = g.node(r.id);
-    const w = widths[r.id];
-    // dagre gives center position; convert to top-left
-    const x = n.x - w / 2;
-    const y = n.y - RIPPLE_H / 2;
-    positions[r.id] = { x, y };
-    maxX = Math.max(maxX, n.x + w / 2);
-    maxY = Math.max(maxY, n.y + RIPPLE_H / 2);
+  const nodes: RippleBoard['nodes'] = {};
+  for (const r of allPondRipples) {
+    const nl = board.nodes[r.id];
+    if (nl) {
+      nodes[r.id] = {
+        x: nl.x,
+        y: nl.y,
+        width: nl.width,
+        height: nl.height,
+        inPins: nl.inPins,
+        outPins: nl.outPins,
+      };
+    }
   }
 
-  const contentW = maxX;
-  const contentH = maxY;
+  if (vertical) {
+    return {
+      nodes,
+      edges: Object.values(board.edges),
+      innerWidth: board.width,
+      innerHeight: board.height,
+      width: Math.max(MIN_POND_TB_W, board.width + POND_TB_BAY_PAD_X * 2),
+      height: POND_TB_HEADER_H + board.height + POND_TB_BAY_PAD_TOP + POND_TB_BAY_PAD_BOT,
+    };
+  }
 
   return {
-    positions,
-    widths,
-    width: Math.max(contentW + POND_PAD_SIDE * 2, MIN_POND_W),
-    height: Math.max(contentH + POND_PAD_TOP + POND_PAD_BOTTOM, MIN_POND_H),
+    nodes,
+    edges: Object.values(board.edges),
+    innerWidth: board.width,
+    innerHeight: board.height,
+    width: sidebarW + board.width + POND_LR_BAY_PAD_L + POND_LR_BAY_PAD_R,
+    height: Math.max(POND_LR_COLLAPSED_H, POND_LR_TITLE_H + board.height + POND_LR_BAY_PAD_Y * 2),
   };
 }
 
-// `direction` orients the whole graph: LR on desktop, TB on mobile so the chain (and each pond's
-// ripple flow) reads down a portrait screen — it fits at roughly twice the zoom.
 export function computeLayout(
   ponds: Record<PondId, Pond>,
   ripples: Record<RippleId, Ripple>,
-  demand: Record<PondId, string[]>, // each Pond's recurring Refreshes and Taps, shown in its demand strip
+  demand: Record<PondId, string[]>,
   floors?: ContentFloors,
   direction: 'LR' | 'TB' = 'LR',
   lineage: ViewPayload | null = null,
   selfId: string | null = null,
-  collapsed: Set<PondId> = new Set()
+  collapsed: Set<PondId> = new Set(),
+  visiblePondIds?: Set<PondId>,
+  versions?: Record<PondId, string>,
 ): LayoutResult {
-  const pondList = Object.values(ponds);
+  const pondList = visiblePondIds
+    ? Object.values(ponds).filter((p) => visiblePondIds.has(p.id))
+    : Object.values(ponds);
+  const visibleMap: Record<PondId, Pond> = {};
+  for (const p of pondList) visibleMap[p.id] = p;
   const vertical = direction === 'TB';
 
-  // Upstream-lineage boxes (position-free internals) join the pond-level dagre below as nodes, so a
-  // local Pond that feeds an upstream box ranks on the correct side of it.
-  const remote = computeRemote(lineage, selfId, direction);
+  // Upstream-lineage boxes join the pond-level PCB pass when their connected Draw is visible.
+  const remoteAll = computeRemote(lineage, selfId, direction);
+  const visibleDuctEdges = visiblePondIds
+    ? remoteAll.ductEdges.filter((de) => {
+        const localEndpoint = de.dagreSource.startsWith('cat:') ? de.dagreTarget : de.dagreSource;
+        return !localEndpoint.startsWith('cat:') ? visiblePondIds.has(localEndpoint) : true;
+      })
+    : remoteAll.ductEdges;
+  const visibleBoxIds = visiblePondIds
+    ? new Set(
+        visibleDuctEdges
+          .flatMap((de) => [de.dagreSource, de.dagreTarget])
+          .filter((id) => id.startsWith('cat:'))
+          .map((id) => id.slice(4)),
+      )
+    : null;
+  const remote = {
+    boxes: visibleBoxIds ? remoteAll.boxes.filter((b) => visibleBoxIds.has(b.id)) : remoteAll.boxes,
+    ductEdges: visibleDuctEdges,
+  };
 
-  // Step 1: compute internal ripple layout per pond
-  const pondLayouts: Record<
-    PondId,
-    {
-      positions: Record<RippleId, { x: number; y: number }>;
-      widths: Record<RippleId, number>;
-      width: number;
-      height: number;
-    }
-  > = {};
+  // Step 1: compute internal Ripple PCB layout for every expanded Pond.
+  const rippleBoards: Record<PondId, RippleBoard> = {};
+  const sidebarWidths: Record<PondId, number> = {};
+  const pcbNodes: PcbNodeInput[] = [];
+  const pcbNodeSet = new Set<string>();
+
   for (const pond of pondList) {
-    const layout = buildRippleLayout(pond.id, ripples, floors?.ripples, direction, collapsed.has(pond.id));
-    // Floor the pond width to fit its title line and its (live) stats line.
-    layout.width = Math.max(layout.width, pondNameWidth(pond.name), floors?.ponds?.[pond.id] ?? 0);
+    const sw = pondSidebarWidth(pond.isSpout ? null : versions?.[pond.id]);
+    sidebarWidths[pond.id] = sw;
+    const board = buildRippleLayout(pond, ripples, floors?.ripples, direction, collapsed.has(pond.id), sw);
+    const badgeExtra = pond.isDraw || pond.isSpout || pond.isCopy || pond.isApp ? 46 : 0;
     const lines = demand[pond.id] ?? [];
-    if (lines.length) {
-      layout.width = Math.max(layout.width, demandStripWidth(lines));
-      layout.height += demandStripHeight(lines.length);
-    }
-    pondLayouts[pond.id] = layout;
+    const minW = Math.max(
+      board.width,
+      pondNameWidth(pondDisplayName(pond), badgeExtra),
+      floors?.ponds?.[pond.id] ?? 0,
+      lines.length ? demandStripWidth(lines) : 0,
+    );
+    const footerH = demandStripHeight(lines.length);
+    rippleBoards[pond.id] = board;
+    pcbNodes.push({
+      id: pond.id,
+      minWidth: minW,
+      minBodyHeight: board.height,
+      footerHeight: footerH,
+    });
+    pcbNodeSet.add(pond.id);
   }
 
-  // Declared external sources ([pond] external): one node per distinct name, an edge into each Pond naming it
-  // (plans/records-and-media.md). `app:name@major` is an App line's Records and Media, never linked to the App.
+  // Declared external sources ([pond] external).
   const externals = new Map<string, PondId[]>();
   for (const pond of pondList) {
-    for (const ext of pond.external ?? []) externals.set(ext, [...(externals.get(ext) ?? []), pond.id]);
+    for (const ext of pond.external ?? []) {
+      externals.set(ext, [...(externals.get(ext) ?? []), pond.id]);
+    }
   }
-  const extSize = (ext: string) => ({ width: Math.max(160, pondNameWidth(externalLabel(ext)) + 40), height: EXTERNAL_H });
+  const extSize = (ext: string) => ({
+    width: Math.max(168, Math.ceil(externalLabel(ext).length * 7.6 + 64)),
+    height: EXTERNAL_H,
+  });
 
-  // Step 2: compute pond-level layout
-  const pg = new dagre.graphlib.Graph();
-  pg.setGraph({ rankdir: direction, ranksep: vertical ? 80 : 120, nodesep: vertical ? 60 : 80, marginx: 40, marginy: 40 });
-  pg.setDefaultEdgeLabel(() => ({}));
-
-  for (const pond of pondList) {
-    const { width, height } = pondLayouts[pond.id];
-    pg.setNode(pond.id, { width, height });
+  for (const [ext] of externals) {
+    const sz = extSize(ext);
+    const id = `ext:${ext}`;
+    pcbNodes.push({ id, minWidth: sz.width, minBodyHeight: sz.height });
+    pcbNodeSet.add(id);
   }
-  // Each upstream-lineage box is a single dagre node; the duct edges connect it to the local Ponds
-  // (and to other boxes) so ranking flows through the cross-Catchment graph.
-  const dagreNodes = new Set<string>(pondList.map((p) => p.id));
+
   for (const box of remote.boxes) {
-    pg.setNode(`cat:${box.id}`, { width: box.w, height: box.h });
-    dagreNodes.add(`cat:${box.id}`);
+    const id = `cat:${box.id}`;
+    pcbNodes.push({ id, minWidth: box.w, minBodyHeight: box.h });
+    pcbNodeSet.add(id);
   }
-  for (const [ext, sinks] of externals) {
-    pg.setNode(`ext:${ext}`, extSize(ext));
-    for (const sink of sinks) pg.setEdge(`ext:${ext}`, sink);
-  }
+
+  // Step 2: collect all top-level edges and run the PCB circuit-board layout engine.
+  const pcbEdges: PcbEdgeInput[] = [];
+  const edgeKinds: Record<string, 'pond' | 'external' | 'duct'> = {};
+
   for (const pond of pondList) {
     for (const sourceId of pond.sources) {
-      if (ponds[sourceId]) {
-        pg.setEdge(sourceId, pond.id);
+      if (visibleMap[sourceId]) {
+        const id = `pe-${sourceId}-${pond.id}`;
+        pcbEdges.push({ id, source: sourceId, target: pond.id });
+        edgeKinds[id] = 'pond';
       }
     }
   }
+  for (const [ext, sinks] of externals) {
+    const extId = `ext:${ext}`;
+    for (const sink of sinks) {
+      const id = `xe-${ext}-${sink}`;
+      pcbEdges.push({ id, source: extId, target: sink });
+      edgeKinds[id] = 'external';
+    }
+  }
   for (const de of remote.ductEdges) {
-    // Guard against an endpoint that isn't a laid-out node (a hidden/absent Pond) — setEdge would
-    // otherwise auto-create a zero-size phantom node and skew the layout.
-    if (dagreNodes.has(de.dagreSource) && dagreNodes.has(de.dagreTarget)) {
-      pg.setEdge(de.dagreSource, de.dagreTarget);
+    if (pcbNodeSet.has(de.dagreSource) && pcbNodeSet.has(de.dagreTarget)) {
+      pcbEdges.push({ id: de.id, source: de.dagreSource, target: de.dagreTarget });
+      edgeKinds[de.id] = 'duct';
     }
   }
 
-  dagre.layout(pg);
+  const pcb = computePcbLayout(pcbNodes, pcbEdges, { ...POND_PCB_CONFIG, direction });
 
-  // Step 3: assemble React Flow nodes and edges
+  // Step 3: assemble React Flow nodes and PCB trace edges.
   const nodes: Node[] = [];
   const edges: Edge[] = [];
 
   for (const pond of pondList) {
-    const pn = pg.node(pond.id);
-    const { width, height } = pondLayouts[pond.id];
-    const pondX = pn.x - width / 2;
-    const pondY = pn.y - height / 2;
+    const nl = pcb.nodes[pond.id];
+    if (!nl) continue;
+    const board = rippleBoards[pond.id];
+    const hasExpandedRipples = Object.keys(board.nodes).length > 0;
+
+    const sw = sidebarWidths[pond.id] ?? POND_LR_SIDEBAR_W;
 
     nodes.push({
       id: pond.id,
       type: 'pond',
-      position: { x: pondX, y: pondY },
-      data: { pondId: pond.id, vertical, demandLines: demand[pond.id] ?? [] },
-      style: { width, height },
+      position: { x: nl.x, y: nl.y },
+      data: {
+        pondId: pond.id,
+        vertical,
+        demandLines: demand[pond.id] ?? [],
+        bodyHeight: nl.bodyHeight,
+        sidebarWidth: sw,
+        inPins: nl.inPins,
+        outPins: nl.outPins,
+      },
+      style: { width: nl.width, height: nl.height },
     });
 
-    // Ripple nodes inside this pond (positions relative to pond). A collapsed Pond hides them — its
-    // ripple layout is header-only, so emit no ripple nodes or intra-pond edges.
-    const { positions, widths } = pondLayouts[pond.id];
-    const pondRipples = collapsed.has(pond.id) ? [] : Object.values(ripples).filter((r) => r.pondId === pond.id);
-    for (const r of pondRipples) {
-      const pos = positions[r.id] ?? { x: POND_PAD_SIDE, y: POND_PAD_TOP };
-      nodes.push({
-        id: r.id,
-        type: 'ripple',
-        parentId: pond.id,
-        position: { x: pos.x + POND_PAD_SIDE, y: pos.y + POND_PAD_TOP },
-        data: { rippleId: r.id, vertical },
-        extent: 'parent',
-        draggable: false,
-        style: { width: widths[r.id] ?? MIN_RIPPLE_W, height: RIPPLE_H },
-      });
-    }
+    if (hasExpandedRipples) {
+      // LR: internal Ripples sit in the right bay (to the right of the snug left sidebar, below the title bar).
+      // TB: internal Ripples sit in the bottom bay (below the top info bar).
+      const offX = vertical
+        ? Math.max(POND_TB_BAY_PAD_X, (nl.width - board.innerWidth) / 2)
+        : sw + POND_LR_BAY_PAD_L + Math.max(0, (nl.width - board.width) / 2);
+      const offY = vertical
+        ? POND_TB_HEADER_H + POND_TB_BAY_PAD_TOP + Math.max(0, (nl.bodyHeight - board.height) / 2)
+        : POND_LR_TITLE_H + Math.max(POND_LR_BAY_PAD_Y, (nl.bodyHeight - POND_LR_TITLE_H - board.innerHeight) / 2);
 
-    // Intra-pond ripple edges
-    for (const r of pondRipples) {
-      for (const pid of r.parents) {
-        if (ripples[pid]?.pondId === pond.id) {
-          edges.push({
-            id: `re-${pid}-${r.id}`,
-            source: pid,
-            target: r.id,
-            type: 'rippleEdge',
-            data: { sourceRippleId: pid, sinkRippleId: r.id },
-          });
-        }
+      for (const [rid, rn] of Object.entries(board.nodes)) {
+        nodes.push({
+          id: rid,
+          type: 'ripple',
+          parentId: pond.id,
+          position: { x: rn.x + offX, y: rn.y + offY },
+          data: {
+            rippleId: rid,
+            vertical,
+            inPins: rn.inPins,
+            outPins: rn.outPins,
+          },
+          extent: 'parent',
+          draggable: false,
+          style: { width: rn.width, height: rn.height },
+        });
       }
-    }
-  }
 
-  // Pond-to-pond edges
-  for (const pond of pondList) {
-    for (const sourceId of pond.sources) {
-      if (ponds[sourceId]) {
+      for (const re of board.edges) {
+        const shifted = shiftPcbRoute(re, nl.x + offX, nl.y + offY);
         edges.push({
-          id: `pe-${sourceId}-${pond.id}`,
-          source: sourceId,
-          sourceHandle: 'out',
-          target: pond.id,
-          targetHandle: 'in',
-          type: 'pondEdge',
-          data: { sourcePondId: sourceId, sinkPondId: pond.id },
+          id: re.id,
+          source: re.source,
+          sourceHandle: re.sourceHandle,
+          target: re.target,
+          targetHandle: re.targetHandle,
+          type: 'rippleEdge',
+          zIndex: re.underpassCount > 0 ? 1 : 2,
+          data: {
+            sourceRippleId: re.source,
+            sinkRippleId: re.target,
+            pondId: pond.id,
+            route: shifted,
+            vertical,
+          },
         });
       }
     }
   }
 
-  for (const [ext, sinks] of externals) {
-    const n = pg.node(`ext:${ext}`);
-    const { width, height } = extSize(ext);
+  for (const [ext] of externals) {
+    const extId = `ext:${ext}`;
+    const nl = pcb.nodes[extId];
+    if (!nl) continue;
     nodes.push({
-      id: `ext:${ext}`,
+      id: extId,
       type: 'external',
-      position: { x: n.x - width / 2, y: n.y - height / 2 },
-      data: { external: ext, vertical },
-      style: { width, height },
+      position: { x: nl.x, y: nl.y },
+      data: { external: ext, vertical, outPins: nl.outPins },
+      style: { width: nl.width, height: nl.height },
       draggable: false,
     });
-    for (const sink of sinks) {
+  }
+
+  for (const er of Object.values(pcb.edges)) {
+    const kind = edgeKinds[er.id];
+    if (kind === 'pond') {
       edges.push({
-        id: `xe-${ext}-${sink}`,
-        source: `ext:${ext}`,
-        sourceHandle: 'out',
-        target: sink,
-        targetHandle: 'in',
-        type: 'default',
-        style: { stroke: '#52525b', strokeWidth: 1.5, strokeDasharray: '2 4' },
+        id: er.id,
+        source: er.source,
+        sourceHandle: er.sourceHandle,
+        target: er.target,
+        targetHandle: er.targetHandle,
+        type: 'pondEdge',
+        zIndex: er.underpassCount > 0 ? 1 : 2,
+        data: {
+          sourcePondId: er.source,
+          sinkPondId: er.target,
+          route: er,
+          vertical,
+        },
+      });
+    } else if (kind === 'external') {
+      edges.push({
+        id: er.id,
+        source: er.source,
+        sourceHandle: er.sourceHandle,
+        target: er.target,
+        targetHandle: er.targetHandle,
+        type: 'externalEdge',
+        zIndex: er.underpassCount > 0 ? 1 : 2,
+        data: {
+          sinkPondId: er.target,
+          route: er,
+          vertical,
+        },
       });
     }
   }
 
-  // Remote lineage boxes: positioned by the same dagre pass, then assembled into group + Pond nodes.
   const boxPos: Record<string, { x: number; y: number }> = {};
   for (const box of remote.boxes) {
-    const n = pg.node(`cat:${box.id}`);
-    if (n) boxPos[box.id] = { x: n.x - box.w / 2, y: n.y - box.h / 2 };
+    const nl = pcb.nodes[`cat:${box.id}`];
+    if (nl) boxPos[box.id] = { x: nl.x, y: nl.y };
   }
   const remoteRF = assembleRemote(remote.boxes, remote.ductEdges, boxPos, vertical);
 

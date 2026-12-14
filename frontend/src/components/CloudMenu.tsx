@@ -42,7 +42,8 @@ export function StateChip({ label, on }: { label: string; on: boolean }) {
 
 const modalBackdrop: React.CSSProperties = {
   position: 'fixed', inset: 0, zIndex: 1100, display: 'flex', alignItems: 'center', justifyContent: 'center',
-  background: 'rgba(9,9,11,0.78)', backdropFilter: 'blur(2px)', fontFamily: 'ui-monospace, SFMono-Regular, monospace',
+  background: 'rgba(7,9,12,0.8)', backdropFilter: 'blur(4px)',
+  fontFamily: "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
 };
 
 function Section({ title, right, children }: { title: string; right?: React.ReactNode; children: React.ReactNode }) {

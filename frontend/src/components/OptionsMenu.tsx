@@ -61,10 +61,13 @@ function Popout({ onClose, children }: { onClose: () => void; children: React.Re
   );
 }
 
+const SANS = "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+const MONO = "ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace";
+
 const menuItem: React.CSSProperties = {
   display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
   width: '100%', boxSizing: 'border-box', background: 'transparent', border: 'none',
-  borderRadius: 6, padding: '8px 10px', fontFamily: 'inherit', fontSize: 12, color: '#d4d4d8',
+  borderRadius: 6, padding: '7px 10px', fontFamily: SANS, fontSize: 12, fontWeight: 500, color: '#d4d4d8',
   cursor: 'pointer', textAlign: 'left',
 };
 
@@ -104,36 +107,37 @@ export function TopBar() {
     // floating top-left card.
     <div style={{
       position: 'relative', display: isMobile ? 'flex' : 'inline-flex', width: isMobile ? '100%' : undefined,
-      flexDirection: 'column', fontFamily: 'ui-monospace, SFMono-Regular, monospace',
+      flexDirection: 'column', fontFamily: SANS,
     }}>
-      {/* The bar: a big logo alongside a two-row identity (name + status, then the access chips), with
-          the Options button on the right. The two rows give the logo room without a tall single line. */}
       <div
         style={{
-          display: 'flex', alignItems: 'center', gap: 7, background: '#15151a',
-          border: isMobile ? 'none' : '1px solid #27272a', borderBottom: '1px solid #27272a',
-          borderRadius: isMobile ? 0 : open ? '8px 8px 0 0' : 8, padding: '4px 12px 4px 6px', fontSize: 12, color: '#a1a1aa',
+          display: 'flex', alignItems: 'center', gap: 8, background: '#111114ee',
+          border: isMobile ? 'none' : '1px solid rgba(255, 255, 255, 0.1)',
+          borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+          borderRadius: isMobile ? 0 : open ? '9px 9px 0 0' : 9,
+          padding: '5px 10px 5px 8px', fontSize: 12, color: '#a1a1aa',
+          boxShadow: isMobile ? undefined : '0 4px 16px rgba(0, 0, 0, 0.45)',
+          backdropFilter: 'blur(8px)',
         }}
       >
         <span
           aria-label="Duckstring"
           style={{
-            width: isMobile ? 48 : 44, height: isMobile ? 48 : 44, flexShrink: 0,
+            width: isMobile ? 38 : 34, height: isMobile ? 38 : 34, flexShrink: 0,
             backgroundImage: 'url(/logo-mark.svg)', backgroundSize: 'contain',
             backgroundRepeat: 'no-repeat', backgroundPosition: 'center',
           }}
         />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-            {/* The status dot sits before the name so its position is fixed regardless of name length. */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <span
               title={connected ? 'connected' : error ? 'unreachable' : 'connecting'}
-              style={{ width: 8, height: 8, flexShrink: 0, borderRadius: '50%', background: connected ? THEME_SUCCESS : THEME_DANGER }}
+              style={{ width: 7, height: 7, flexShrink: 0, borderRadius: '50%', background: connected ? THEME_SUCCESS : THEME_DANGER }}
             />
-            <span title={catchment?.id ?? undefined} style={{ fontSize: 13, fontWeight: 700, color: '#f4f4f5', whiteSpace: 'nowrap' }}>
+            <span title={catchment?.id ?? undefined} style={{ fontSize: 13.5, fontWeight: 600, color: '#fafafa', letterSpacing: '-0.01em', whiteSpace: 'nowrap' }}>
               {label}
             </span>
-            {statusText && <span style={{ color: '#71717a', fontSize: 11 }}>{statusText}</span>}
+            {statusText && <span style={{ color: '#71717a', fontSize: 11, fontFamily: MONO }}>{statusText}</span>}
           </div>
           <AccessChips />
         </div>
@@ -143,16 +147,16 @@ export function TopBar() {
           onClick={() => (open ? close() : setOpen(true))}
           style={{
             position: 'relative', marginLeft: 'auto', alignSelf: 'stretch',
-            background: open ? '#27272a' : 'transparent',
-            border: `1px solid ${credsInvalid ? '#f59e0b' : '#27272a'}`, borderRadius: 6, padding: '0 9px',
-            color: open ? '#e4e4e7' : '#a1a1aa', cursor: 'pointer', fontFamily: 'inherit', fontSize: 14, lineHeight: 1,
+            background: open ? '#1e1e24' : 'transparent',
+            border: `1px solid ${credsInvalid ? '#f59e0b' : 'rgba(255, 255, 255, 0.1)'}`, borderRadius: 6, padding: '0 9px',
+            color: open ? '#fafafa' : '#a1a1aa', cursor: 'pointer', fontFamily: SANS, fontSize: 14, lineHeight: 1,
           }}
         >
           ☰
           {credsInvalid && (
             <span style={{
               position: 'absolute', top: -4, right: -4, width: 9, height: 9, borderRadius: '50%',
-              background: '#f59e0b', border: '1px solid #15151a',
+              background: '#f59e0b', border: '1px solid #111114',
             }} />
           )}
         </button>
@@ -162,9 +166,9 @@ export function TopBar() {
       {open && (
         <div
           style={{
-            position: 'relative', background: '#15151a', border: '1px solid #27272a', borderTop: 'none',
-            borderRadius: '0 0 8px 8px', padding: 5, display: 'flex', flexDirection: 'column', gap: 2,
-            minWidth: 190,
+            position: 'relative', background: '#111114', border: '1px solid rgba(255, 255, 255, 0.1)', borderTop: 'none',
+            borderRadius: '0 0 9px 9px', padding: 5, display: 'flex', flexDirection: 'column', gap: 2,
+            minWidth: 200, boxShadow: '0 16px 36px rgba(0, 0, 0, 0.6)',
           }}
         >
           {collapsibleIds.length > 0 && (
