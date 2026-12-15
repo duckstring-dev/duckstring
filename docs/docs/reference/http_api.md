@@ -69,6 +69,8 @@ A connection test (`/spouts/test`, `/alerts/{name}/test`) that fails returns `20
 | GET | `/api/catchment/identity` | read | The Catchment's name and id. |
 | GET | `/api/catchment/settings` | read | Data root, share store and cloud status. |
 | PUT | `/api/catchment/settings` | full | Set the data root. |
+| GET | `/api/catchment/resources` | read | Memory budget, run slots, current and recent use, and daily, monthly and yearly totals. |
+| PUT | `/api/catchment/resources` | full | Set or reset the run slots and the memory budget. |
 | PUT | `/api/catchment/share-store` | full | Set where Shares live by default. Body: `share_store` (empty removes it). |
 | GET | `/api/catchment/duck-pools` | read | Built-in and defined pools. |
 | POST | `/api/catchment/duck-pools` | full | Create or update a pool. |
@@ -155,7 +157,8 @@ A connection test (`/spouts/test`, `/alerts/{name}/test`) that fails returns `20
 | GET | `/api/ponds/{name}/budget` | read | Retry budgets. |
 | POST | `/api/ponds/{name}/budget` | full | Set retry budgets. |
 | GET | `/api/ponds/{name}/duck` | read | Effective compute settings. |
-| POST | `/api/ponds/{name}/duck` | full | Set or clear the compute override. |
+| POST | `/api/ponds/{name}/duck` | full | Set or clear the compute override, including its memory. Only the fields sent change; a field sent as null clears that one. |
+| GET | `/api/ponds/{name}/resources` | read | The Pond's memory, its last three Runs' memory and CPU, and its daily, monthly and yearly totals. |
 
 ### Data
 

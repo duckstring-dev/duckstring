@@ -25,7 +25,7 @@ def slotted(made, n: int):
     return s, dur
 
 
-def used(state) -> int:
+def used(state) -> float:
     return sum(ps.slots for pid, ps in state.pond_states.items() if state.ponds[pid].pool == GROUP)
 
 
@@ -48,7 +48,7 @@ class Checked(Driver):
     def _react(self) -> None:
         before = {pid: ps.runs_started for pid, ps in self.state.pond_states.items()}
         super()._react()
-        assert used(self.state) <= self.n
+        assert used(self.state) <= self.n + 1e-9
         for pid, ps in self.state.pond_states.items():
             if ps.runs_started > before[pid]:
                 srcs = {sp: self.state.pond_states[sp].end_f for sp in self.state.ponds[pid].sources}
@@ -56,7 +56,7 @@ class Checked(Driver):
 
     def process(self) -> None:
         super().process()
-        assert used(self.state) <= self.n
+        assert used(self.state) <= self.n + 1e-9
 
 
 @pytest.mark.timeout(30)
@@ -202,9 +202,9 @@ def test_the_throttle_paces_upstream_to_a_pond_waiting_for_a_slot():
 @pytest.mark.timeout(120)
 @pytest.mark.parametrize("seed", range(12))
 def test_random_pipelines_never_overcommit_and_always_drain(seed):
-    """Random graphs, Ripple durations, Refreshes and slot counts (with exclusive and multi-slot needs): the
-    slots in use never exceed the capacity, and once the Refreshes stop every Pond's demand is met and every
-    slot is free."""
+    """Random graphs, Ripple durations, Refreshes and slot counts (with exclusive, multi-slot and fractional
+    needs, a fractional one being a Pond declaring less than a slot): the slots in use never exceed the
+    capacity, and once the Refreshes stop every Pond's demand is met and every slot is free."""
     rng = random.Random(seed)
     spec = []
     for i in range(rng.randint(3, 8)):
@@ -214,7 +214,7 @@ def test_random_pipelines_never_overcommit_and_always_drain(seed):
     made = graph(spec)
     n = rng.randint(1, 4)
     for name, _, _ in spec:
-        made[0].ponds[name].slot_need = rng.choice([1, 1, 1, 2, n + 1])
+        made[0].ponds[name].slot_need = rng.choice([0.1, 0.4, 1, 1, 1, 2, n + 1])
     d = Checked(made, n)
     sinks = [name for name, _, _ in spec if not any(name in src for _, _, src in spec)]
     d.state.refreshes = {pid: [continuous(pid)] for pid in sinks if rng.random() < 0.6}
@@ -327,7 +327,7 @@ def test_random_pipelines_with_control_actions_never_overcommit_and_drain(seed):
     n = rng.randint(1, 4)
     names = [name for name, _, _ in spec]
     for name in names:
-        made[0].ponds[name].slot_need = rng.choice([1, 1, 1, 2, n + 1])
+        made[0].ponds[name].slot_need = rng.choice([0.1, 0.4, 1, 1, 1, 2, n + 1])
         if rng.random() < 0.15:
             made[0].ponds[name].pool = "remote"
     d = Checked(made, n)

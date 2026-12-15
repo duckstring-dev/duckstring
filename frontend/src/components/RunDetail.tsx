@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { fetchRunReports, type RunReports } from '@/lib/api';
+import { formatBytes, formatCpu } from '@/lib/resources';
 import { useLiveStore, parseTs, THEME_AMBER, THEME_DANGER } from '@/lib/store';
 import type { PondRun, RippleRun } from '@/lib/types';
 import { clock, durationOf, STATUS_COLOR } from './RunHistory';
@@ -193,6 +194,26 @@ export function RunDetail() {
             <Field label="Duration" value={durationOf(run.startedAt, run.finishedAt) || '—'} />
             <Field label="Started" value={clock(run.startedAt)} />
             <Field label="Finished" value={clock(run.finishedAt)} />
+            {run.peakMemoryBytes != null && (
+              <Field
+                label="Memory"
+                value={
+                  run.meanMemoryBytes != null && run.meanMemoryBytes !== run.peakMemoryBytes
+                    ? `${formatBytes(run.peakMemoryBytes)} peak · ${formatBytes(run.meanMemoryBytes)} avg`
+                    : `${formatBytes(run.peakMemoryBytes)} peak`
+                }
+              />
+            )}
+            {run.peakCpuPercent != null && (
+              <Field
+                label="CPU"
+                value={
+                  run.meanCpuPercent != null && run.meanCpuPercent !== run.peakCpuPercent
+                    ? `${formatCpu(run.peakCpuPercent)} peak · ${formatCpu(run.meanCpuPercent)} avg`
+                    : `${formatCpu(run.peakCpuPercent)} peak`
+                }
+              />
+            )}
             {run.persist !== undefined && run.persist !== null && (
               <PersistField p={run.persist} />
             )}

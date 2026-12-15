@@ -1,7 +1,9 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { fetchAlerts, fetchLineage, fetchRuns, fetchSecrets, openApp, testSpout, type RawAlertChannel, type RawLineageRipple } from '@/lib/api';
+import { formatBytes, formatBytesInput, formatSlots, slotsWord } from '@/lib/resources';
 import { useLiveStore, appState, atLeast, formatAge, mapRun, parseTs, runKey, stateColor, THEME_AMBER, THEME_DEMAND, THEME_SUCCESS, THEME_DANGER, THEME_BLOCKED, THEME_WAKE, THEME_BRAND } from '@/lib/store';
 import { FreshnessAge, useNow } from '@/lib/clock';
 import { computePipelines } from '@/lib/pipelines';
@@ -12,6 +14,7 @@ import { DuckSection } from './DuckSection';
 import { OpenIcon, TableIcon } from './PondNode';
 import { clock } from './RunHistory';
 import { TraceChart } from './TraceChart';
+import { ResourceChart, type CatchmentResourceMode, type PondResourceMode } from './ResourceChart';
 import { RefreshEditor } from './RefreshEditor';
 import { WindowEditor } from './WindowEditor';
 
@@ -732,7 +735,7 @@ function rippleTrace(runs: PondRun[], rippleName: string): TracePoint[] {
 // The interactive timing chart wired to run selection: clicking a point opens that run in Run Detail;
 // the selected run (from anywhere, e.g. a Run History click) enlarges its point here. An App's runs are
 // instant passes with no Run Detail to open: its chart is interval and age, and not clickable.
-function RunTrace({ points, app = false }: { points: TracePoint[]; app?: boolean }) {
+function RunTrace({ points, app = false, width, height }: { points: TracePoint[]; app?: boolean; width?: number; height?: number }) {
   const selectRun = useLiveStore((s) => s.selectRun);
   const selectedRun = useLiveStore((s) => s.selectedRun);
   const selectedKey = selectedRun && !app ? runKey(selectedRun) : null;
@@ -742,6 +745,8 @@ function RunTrace({ points, app = false }: { points: TracePoint[]; app?: boolean
       selectedKey={selectedKey}
       durations={!app}
       empty={app ? 'No data yet.' : undefined}
+      width={width}
+      height={height}
       onSelect={app ? undefined : (key) => { const p = points.find((x) => x.key === key); if (p) selectRun(p.run); }}
     />
   );
@@ -757,12 +762,18 @@ const modalBackdrop: React.CSSProperties = {
 function PondOptionsModal({ pond, canControl, onClose }: { pond: Pond; canControl: boolean; onClose: () => void }) {
   const pondInfo = useLiveStore((s) => s.pondInfo);
   const setBudget = useLiveStore((s) => s.setBudget);
+  const setDuck = useLiveStore((s) => s.setDuck);
   const cloudEnabled = useLiveStore((s) => s.cloud?.cloud_enabled ?? false);
   const info = pondInfo[pond.id];
   // Retry-budget inputs, seeded from the Pond's live config (the modal remounts per pond, so a plain
   // initializer is enough — no re-seed-on-poll dance needed).
   const [immRetries, setImmRetries] = useState(info ? String(info.immediateRetries) : '0');
   const [srcRetries, setSrcRetries] = useState(info ? String(info.sourceRetries) : '0');
+  const [memInput, setMemInput] = useState(() =>
+    formatBytesInput(info?.memory?.overrideBytes ?? info?.memory?.declaredBytes ?? null),
+  );
+  const [memErr, setMemErr] = useState<string | null>(null);
+  const [memBusy, setMemBusy] = useState(false);
 
   // The cloud gate is event-driven — freshen it when this modal opens (its Compute section reads it).
   useEffect(() => { void useLiveStore.getState().refreshCloud(); }, []);
@@ -772,6 +783,38 @@ function PondOptionsModal({ pond, canControl, onClose }: { pond: Pond; canContro
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  const saveMemory = async () => {
+    setMemErr(null);
+    setMemBusy(true);
+    try {
+      const trimmed = memInput.trim();
+      if (!trimmed) {
+        await setDuck(pond.id, { clear_memory: true });
+      } else {
+        await setDuck(pond.id, { memory_bytes: trimmed });
+      }
+    } catch (e) {
+      setMemErr(e instanceof Error ? e.message : 'Invalid memory size');
+    } finally {
+      setMemBusy(false);
+    }
+  };
+
+  const resetMemory = async () => {
+    setMemErr(null);
+    setMemBusy(true);
+    try {
+      await setDuck(pond.id, { clear_memory: true });
+      setMemInput(formatBytesInput(info?.memory?.declaredBytes ?? null));
+    } catch (e) {
+      setMemErr(e instanceof Error ? e.message : 'Reset failed');
+    } finally {
+      setMemBusy(false);
+    }
+  };
+
+  const mem = info?.memory ?? null;
 
   return (
     <div onClick={onClose} style={modalBackdrop}>
@@ -818,6 +861,45 @@ function PondOptionsModal({ pond, canControl, onClose }: { pond: Pond; canContro
               ))}
             </Section>
           )}
+          {/* Memory allocation override (always available for regular Ponds & Apps, not gated on cloud). */}
+          {canControl && !pond.isDraw && !pond.isSpout && (
+            <Section>
+              <Label>Memory</Label>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', fontSize: 11, color: '#94a3b8', marginBottom: 6, fontFamily: MONO }}>
+                <span>
+                  declared {mem?.declaredBytes ? formatBytes(mem.declaredBytes) : 'default'}
+                  {mem?.overrideBytes != null && (
+                    <span style={{ color: THEME_BRAND, marginLeft: 6 }}>· override {formatBytes(mem.overrideBytes)}</span>
+                  )}
+                </span>
+                {mem && mem.of > 0 && !pond.isApp && (
+                  <span style={{ color: '#64748b' }}>
+                    {formatSlots(mem.need)}/{mem.of} {slotsWord(mem.need)}
+                  </span>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <input
+                  type="text"
+                  value={memInput}
+                  disabled={memBusy}
+                  placeholder={mem?.slotBytes ? `${formatBytesInput(mem.slotBytes)} (1 slot)` : 'e.g. 4GB'}
+                  onChange={(e) => setMemInput(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') void saveMemory(); }}
+                  style={{ ...numInput, flex: 1, width: 'auto', fontFamily: MONO }}
+                />
+                <Btn small color={THEME_BRAND} disabled={memBusy} onClick={() => void saveMemory()}>
+                  Set
+                </Btn>
+                {mem?.overrideBytes != null && (
+                  <Btn small color="#94a3b8" disabled={memBusy} onClick={() => void resetMemory()}>
+                    Reset
+                  </Btn>
+                )}
+              </div>
+              {memErr && <div style={{ fontSize: 11, color: THEME_DANGER, marginTop: 4 }}>{memErr}</div>}
+            </Section>
+          )}
           {/* Compute config (full only; Draws/Spouts carry none). Hidden unless cloud is enabled — with
               no remote backend every Duck runs on the Catchment box, so there is nothing to configure. */}
           {canControl && cloudEnabled && info?.duck && (
@@ -860,7 +942,137 @@ function ClearX({ active, onClick, title }: { active: boolean; onClick: () => vo
   );
 }
 
-export function TracePanel() {
+const panelTabBtn = (active: boolean): React.CSSProperties => ({
+  background: active ? 'rgba(6, 196, 230, 0.14)' : 'transparent',
+  border: `1px solid ${active ? 'rgba(6, 196, 230, 0.45)' : 'rgba(203, 213, 225, 0.12)'}`,
+  borderRadius: 5,
+  padding: '2px 7px',
+  fontSize: 10,
+  fontWeight: 600,
+  letterSpacing: '0.05em',
+  textTransform: 'uppercase',
+  color: active ? THEME_BRAND : '#94a3b8',
+  cursor: 'pointer',
+  fontFamily: SANS,
+});
+
+function ExpandIcon() {
+  return (
+    <svg width={12} height={12} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round">
+      <path d="M10 2h4v4M6 14H2v-4M14 2l-5 5M2 14l5-5" />
+    </svg>
+  );
+}
+
+function ChartModal({
+  title,
+  mode,
+  setMode,
+  canShowTiming,
+  pondId,
+  points,
+  isApp,
+  runs,
+  pondResMode,
+  setPondResMode,
+  catchmentResMode,
+  setCatchmentResMode,
+  onClose,
+}: {
+  title: string;
+  mode: 'timing' | 'resources';
+  setMode: (m: 'timing' | 'resources') => void;
+  canShowTiming: boolean;
+  pondId: string | null;
+  points: TracePoint[] | null;
+  isApp: boolean;
+  runs: PondRun[];
+  pondResMode: PondResourceMode;
+  setPondResMode: (m: PondResourceMode) => void;
+  catchmentResMode: CatchmentResourceMode;
+  setCatchmentResMode: (m: CatchmentResourceMode) => void;
+  onClose: () => void;
+}) {
+  const [chartW, setChartW] = useState(740);
+
+  useEffect(() => {
+    const update = () => setChartW(Math.max(280, Math.min(780, window.innerWidth - 96)));
+    update();
+    window.addEventListener('resize', update);
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [onClose]);
+
+  const modal = (
+    <div onClick={onClose} style={modalBackdrop}>
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          background: '#11161f',
+          border: '1px solid rgba(203, 213, 225, 0.14)',
+          borderRadius: 10,
+          width: 'min(860px, 95vw)',
+          maxHeight: '88dvh',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+          color: '#e2e8f0',
+          boxShadow: '0 24px 60px rgba(0, 0, 0, 0.7)',
+        }}
+      >
+        <div style={{
+          display: 'flex', alignItems: 'center', gap: 10, padding: '12px 16px',
+          borderBottom: '1px solid rgba(203, 213, 225, 0.08)', flexShrink: 0,
+        }}>
+          <span style={{ fontSize: 13.5, fontWeight: 600, color: '#f8fafc', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {title}
+          </span>
+          {canShowTiming && (
+            <div style={{ display: 'inline-flex', gap: 4, marginLeft: 4 }}>
+              <button type="button" onClick={() => setMode('timing')} style={panelTabBtn(mode === 'timing')}>Timing</button>
+              <button type="button" onClick={() => setMode('resources')} style={panelTabBtn(mode === 'resources')}>Resources</button>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            title="Close (Esc)"
+            style={{
+              marginLeft: 'auto', background: 'transparent', border: '1px solid rgba(203, 213, 225, 0.14)',
+              borderRadius: 5, color: '#94a3b8', fontSize: 12, lineHeight: 1, padding: '4px 8px', cursor: 'pointer',
+            }}
+          >
+            ✕
+          </button>
+        </div>
+        <div style={{ overflowY: 'auto', padding: '16px 20px 20px', minHeight: 0 }}>
+          {mode === 'timing' && points ? (
+            <RunTrace points={points} app={isApp} width={chartW} height={240} />
+          ) : (
+            <ResourceChart
+              pondId={pondId}
+              runs={runs}
+              width={chartW}
+              expanded
+              pondMode={pondResMode}
+              onPondModeChange={setPondResMode}
+              catchmentMode={catchmentResMode}
+              onCatchmentModeChange={setCatchmentResMode}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  return typeof document !== 'undefined' ? createPortal(modal, document.body) : null;
+}
+
+export function TracePanel({ compactMobile = false }: { compactMobile?: boolean } = {}) {
   const selectedPondId = useLiveStore((s) => s.selectedPondId);
   const selectedRippleId = useLiveStore((s) => s.selectedRippleId);
   const ripples = useLiveStore((s) => s.ripples);
@@ -869,6 +1081,12 @@ export function TracePanel() {
   const selectedRipple = selectedRippleId ? ripples[selectedRippleId] : null;
   const pond = selectedPondId ? ponds[selectedPondId] : null;
   const active = selectedRipple || pond;
+  const canShowTiming = !!active && !pond?.isSpout;
+
+  const [mode, setMode] = useState<'timing' | 'resources'>('resources');
+  const [pondResMode, setPondResMode] = useState<PondResourceMode>('runs');
+  const [catchmentResMode, setCatchmentResMode] = useState<CatchmentResourceMode>('recent');
+  const [expanded, setExpanded] = useState(false);
 
   // Date-range navigation (local day bounds → UTC ISO). Empty = the last RUN_CAP runs (selectedPondRuns);
   // a range fetches that window (capped) from the backend so a long history is navigable.
@@ -879,9 +1097,19 @@ export function TracePanel() {
   const [rangeOpen, setRangeOpen] = useState(false); // the bounds sit behind the title row's "range" toggle
   const showRange = rangeOpen || rangeActive;
 
-  // A selection change abandons a stale range (it would show another node's dates).
+  // A selection change abandons a stale range and defaults appropriately.
   const [prevSel, setPrevSel] = useState(selectedPondId);
-  if (selectedPondId !== prevSel) { setPrevSel(selectedPondId); setFrom(''); setTo(''); setRangeRuns(null); setRangeOpen(false); }
+  if (selectedPondId !== prevSel) {
+    setPrevSel(selectedPondId);
+    setFrom('');
+    setTo('');
+    setRangeRuns(null);
+    setRangeOpen(false);
+    setMode(selectedPondId ? 'timing' : 'resources');
+    setPondResMode(selectedPondId && ponds[selectedPondId]?.isApp ? 'trace' : 'runs');
+  }
+
+  const effectiveMode: 'timing' | 'resources' = canShowTiming ? mode : 'resources';
 
   useEffect(() => {
     if (!rangeActive || !selectedPondId) return;
@@ -895,24 +1123,49 @@ export function TracePanel() {
   }, [rangeActive, from, to, selectedPondId]);
 
   const source = (rangeActive ? rangeRuns ?? [] : selectedPondRuns).slice(0, RUN_CAP); // newest-first
-  let title: string | null = null;
+  let title: string = 'Catchment · resources';
   let points: TracePoint[] | null = null;
-  if (selectedRipple) { title = `${selectedRipple.name} · run timing`; points = rippleTrace(source, selectedRipple.name); }
-  else if (pond) { title = `${pond.name} · ${pond.isApp ? 'data timing' : 'run timing'}`; points = pondTrace(source); }
+  if (selectedRipple) {
+    title = `${selectedRipple.name} · ${effectiveMode === 'timing' ? 'run timing' : 'resources'}`;
+    points = rippleTrace(source, selectedRipple.name);
+  } else if (pond) {
+    title = `${pond.name} · ${effectiveMode === 'timing' ? (pond.isApp ? 'data timing' : 'run timing') : 'resources'}`;
+    points = pondTrace(source);
+  }
+
+  const resourcePondId = pond && !pond.isSpout ? pond.id : null;
 
   return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', padding: 14, boxSizing: 'border-box', overflowY: 'auto', background: '#0b0e14', fontFamily: SANS }}>
-      <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 8, flexShrink: 0 }}>
-        <span style={{ flex: 1, minWidth: 0, fontSize: 10.5, fontWeight: 600, color: '#94a3b8', letterSpacing: '0.06em', textTransform: 'uppercase', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-          {title ?? 'Run timing'}
-        </span>
-        {points && (
-          <span style={{ fontSize: 10.5, fontFamily: MONO, color: '#64748b', whiteSpace: 'nowrap' }}>
-            {rangeActive ? `${points.length} in range` : `last ${points.length}`}
+    <div style={{
+      height: compactMobile ? 'auto' : '100%',
+      display: 'flex',
+      flexDirection: 'column',
+      padding: compactMobile ? 0 : 14,
+      boxSizing: 'border-box',
+      overflowY: compactMobile ? 'visible' : 'auto',
+      background: compactMobile ? 'transparent' : '#0b0e14',
+      fontFamily: SANS,
+    }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8, flexShrink: 0 }}>
+        {canShowTiming ? (
+          <div style={{ display: 'inline-flex', gap: 4 }}>
+            <button type="button" onClick={() => setMode('timing')} style={panelTabBtn(effectiveMode === 'timing')}>Timing</button>
+            <button type="button" onClick={() => setMode('resources')} style={panelTabBtn(effectiveMode === 'resources')}>Resources</button>
+          </div>
+        ) : (
+          <span style={{ fontSize: 10.5, fontWeight: 600, color: '#94a3b8', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
+            Catchment · Resources
           </span>
         )}
-        {active && (
+        <span style={{ flex: 1 }} />
+        {effectiveMode === 'timing' && points && (
+          <span style={{ fontSize: 10, fontFamily: MONO, color: '#64748b', whiteSpace: 'nowrap' }}>
+            {rangeActive ? `${points.length}` : `${points.length}`}
+          </span>
+        )}
+        {effectiveMode === 'timing' && active && (
           <button
+            type="button"
             onClick={() => setRangeOpen((v) => !v)}
             disabled={rangeActive}
             title={rangeActive ? 'Clear the bounds to hide the range' : 'Show runs from a time range'}
@@ -922,8 +1175,23 @@ export function TracePanel() {
             range
           </button>
         )}
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          title="Expand chart"
+          aria-label="Expand chart"
+          style={{
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+            width: 22, height: 22, borderRadius: 5,
+            background: 'rgba(203, 213, 225, 0.05)',
+            border: '1px solid rgba(203, 213, 225, 0.12)',
+            color: '#94a3b8', cursor: 'pointer', flexShrink: 0,
+          }}
+        >
+          <ExpandIcon />
+        </button>
       </div>
-      {active && showRange && (
+      {effectiveMode === 'timing' && active && showRange && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <span style={{ width: 26, fontSize: 10, color: '#52525b' }}>from</span>
@@ -939,15 +1207,40 @@ export function TracePanel() {
           </div>
         </div>
       )}
-      {points ? (
+      {effectiveMode === 'timing' && points ? (
         <>
-          <RunTrace points={points} app={!selectedRipple && !!pond?.isApp} />
+          <RunTrace points={points} app={!selectedRipple && !!pond?.isApp} width={compactMobile ? 280 : 256} />
           {showRange && !rangeActive && selectedPondRuns.length > RUN_CAP && (
             <div style={{ fontSize: 10, color: '#3f3f46', marginTop: 4 }}>Set a bound for older runs.</div>
           )}
         </>
       ) : (
-        <div style={{ fontSize: 12, color: '#52525b', margin: 'auto', textAlign: 'center' }}>Select a Pond or Ripple</div>
+        <ResourceChart
+          pondId={resourcePondId}
+          runs={source}
+          width={compactMobile ? 280 : 256}
+          pondMode={pondResMode}
+          onPondModeChange={setPondResMode}
+          catchmentMode={catchmentResMode}
+          onCatchmentModeChange={setCatchmentResMode}
+        />
+      )}
+      {expanded && (
+        <ChartModal
+          title={title}
+          mode={effectiveMode}
+          setMode={setMode}
+          canShowTiming={canShowTiming}
+          pondId={resourcePondId}
+          points={points}
+          isApp={!selectedRipple && !!pond?.isApp}
+          runs={source}
+          pondResMode={pondResMode}
+          setPondResMode={setPondResMode}
+          catchmentResMode={catchmentResMode}
+          setCatchmentResMode={setCatchmentResMode}
+          onClose={() => setExpanded(false)}
+        />
       )}
     </div>
   );
@@ -1055,6 +1348,7 @@ function CatchmentOverview() {
 // Detailed telemetry for the selected Pond (kept off the canvas node face to keep the DAG scannable).
 function PondStatsGrid({ pondId, runs }: { pondId: string; runs: PondRun[] }) {
   const view = useLiveStore((s) => s.pondViews[pondId]);
+  const info = useLiveStore((s) => s.pondInfo[pondId]);
   const running = view?.status === 'running';
   const now = useNow(running);
   if (!view) return null;
@@ -1115,6 +1409,26 @@ function PondStatsGrid({ pondId, runs }: { pondId: string; runs: PondRun[] }) {
           {view.demandF !== null ? <>≤<FreshnessAge ts={view.demandF} /></> : 'none'}
         </div>
       </div>
+      {info?.memory && (info.memory.effectiveBytes != null || info.memory.slots > 0) && (
+        <div style={{ ...cell, gridColumn: '1 / -1', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+          <span style={{ ...kLabel, marginBottom: 0 }}>Memory</span>
+          <span style={{ ...val, fontSize: 11, color: '#cbd5e1' }}>
+            {info.memory.effectiveBytes != null
+              ? formatBytes(info.memory.effectiveBytes)
+              : info.memory.slotBytes
+                ? formatBytes(info.memory.slots * info.memory.slotBytes)
+                : 'default'}
+            {info.memory.of > 0 && (
+              <span style={{ color: '#64748b' }}>
+                {' · '}
+                {info.memory.slots > 0
+                  ? `${formatSlots(info.memory.slots)}/${info.memory.of} held`
+                  : `${formatSlots(info.memory.need)}/${info.memory.of} slots`}
+              </span>
+            )}
+          </span>
+        </div>
+      )}
     </div>
   );
 }
@@ -1167,7 +1481,16 @@ export function Sidebar({ mobile = false, short = false }: { mobile?: boolean; s
 
   const content = (
     <>
-      {!selectedPond && !selectedRipple && <CatchmentOverview />}
+      {!selectedPond && !selectedRipple && (
+        <>
+          <CatchmentOverview />
+          {mobile && (
+            <Section>
+              <TracePanel compactMobile />
+            </Section>
+          )}
+        </>
+      )}
 
       {/* App selected: its own panel (header, instance, Refresh, Restart/Kill). */}
       {selectedPond && !selectedRippleId && selectedPond.isApp && (
@@ -1319,10 +1642,10 @@ export function Sidebar({ mobile = false, short = false }: { mobile?: boolean; s
             </button>
           </div>
 
-          {/* Desktop shows run timing in the bottom-right quadrant (TracePanel); mobile keeps it here. */}
+          {/* Desktop shows run timing & resources in the bottom-right quadrant (TracePanel); mobile keeps it here. */}
           {mobile && (
             <Section>
-              <RunTrace points={pondTrace(selectedPondRuns.slice(0, RUN_CAP))} />
+              <TracePanel compactMobile />
             </Section>
           )}
 

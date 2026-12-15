@@ -33,11 +33,18 @@ def _src(cfg: dict, field: str) -> str:
     return "default"
 
 
+def size_text(n: int) -> str:
+    """A byte count as the Catchment parses it back (decimal units)."""
+    return f"{n / 10**9:.1f} GB" if n >= 10**9 else f"{round(n / 10**6)} MB"
+
+
 def _fmt(cfg: dict) -> str:
     parts = [
         f"duck: {cfg['duck_target']} ({_src(cfg, 'duck_target')})",
         f"flock: {cfg['flock_mode']} ({_src(cfg, 'flock_mode')})",
     ]
+    if cfg.get("memory_bytes"):
+        parts.append(f"memory: {size_text(cfg['memory_bytes'])} ({_src(cfg, 'memory_bytes')})")
     if cfg["flock_mode"] != "off":
         parts.append(f"engine: {cfg.get('flock_engine') or 'default'}")
         parts.append(f"oom: {cfg['oom_policy']}")
@@ -91,6 +98,10 @@ def set_(
         None, "--instance-type", help="Machine type for a dedicated Duck on a VM backend (EC2, Azure VMs or Compute Engine)."),
     auto_stop: Optional[bool] = typer.Option(None, "--auto-stop/--no-auto-stop",
                                              help="Stop a dedicated Duck after each run."),
+    memory: Optional[str] = typer.Option(
+        None, "--memory", help="Memory a Run of this Pond needs at its peak, DuckDB and Python together, such as 2GB. "
+                               "Overrides [pond] memory."),
+    clear_memory: bool = typer.Option(False, "--clear-memory", help="Remove only the memory override."),
     clear: bool = typer.Option(False, "--clear", help="Remove the override, reverting to pond.toml and the defaults."),
 ) -> None:
     """Set a Pond's compute override. Only the options given change.
@@ -100,8 +111,9 @@ def set_(
     from . import _http
     from .config import resolve_catchment
     fields = {"duck_target": duck, "flock_mode": flock, "flock_engine": engine, "oom_policy": oom,
-              "flock_accept": accept, "dedicated_instance_type": instance_type, "dedicated_auto_stop": auto_stop}
-    if not clear and all(v is None for v in fields.values()):
+              "flock_accept": accept, "dedicated_instance_type": instance_type, "dedicated_auto_stop": auto_stop,
+              "memory_bytes": memory}
+    if not clear and not clear_memory and all(v is None for v in fields.values()):
         typer.echo("Error: nothing to set — pass a flag, or --clear.", err=True)
         raise typer.Exit(1)
     for name_, val, allowed in (("--flock", flock, _MODES), ("--oom", oom, _POLICIES)):
@@ -110,9 +122,11 @@ def set_(
             raise typer.Exit(1)
     _, cfg = resolve_catchment(catchment)
     params = _http.pond_params(major, None)
+    # Only the options given: a field sent as null would drop that override.
     body = {k: (v.lower() if isinstance(v, str) and k in ("flock_mode", "oom_policy") else v)
-            for k, v in fields.items()}
+            for k, v in fields.items() if v is not None}
     body["clear"] = clear
+    body["clear_memory"] = clear_memory
     _http.post(f"{cfg['url']}/api/ponds/{pond}/duck", auth=cfg, params=params, json=body)
     if clear:
         typer.echo(f"Cleared '{pond}' — back to declared / Catchment defaults.")

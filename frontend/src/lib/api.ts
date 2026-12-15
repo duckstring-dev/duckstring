@@ -117,8 +117,17 @@ export interface RawPond {
   status: 'running' | 'queued' | 'waiting' | 'idle' | 'failed' | 'killed' | 'blocked' | 'repairing';
   // Memory slots on the Catchment's machine (null when not gated): held, of how many, needed, and while waiting
   // for them, since when and the place in the queue (1 = next).
-  memory?: { slots: number; of: number; need: number; waiting_since: string | null; position: number | null;
-    declared_bytes: number | null } | null;
+  memory?: {
+    slots: number;
+    of: number;
+    need: number;
+    waiting_since: string | null;
+    position: number | null;
+    declared_bytes: number | null;
+    override_bytes?: number | null;
+    effective_bytes?: number | null;
+    slot_bytes?: number | null;
+  } | null;
   gen: number;
   runs_completed: number;
   demand_f: string | null;
@@ -273,6 +282,13 @@ export interface RawPondRun {
   // The run's Persist (the async mirror to the durable plane — a separate log item from the run, which
   // closes at local publish). null = no mirror recorded (no cloud / direct-to-plane / not landed yet).
   persist?: RawPersist | null;
+  peak_memory_bytes?: number | null;
+  mean_memory_bytes?: number | null;
+  min_memory_bytes?: number | null;
+  peak_cpu_percent?: number | null;
+  mean_cpu_percent?: number | null;
+  min_cpu_percent?: number | null;
+  run_place?: string | null;
   ripples?: RawRippleRun[];
 }
 
@@ -582,11 +598,143 @@ export interface DuckOverrideBody {
   flock_mode?: string | null;
   flock_engine?: string | null;
   oom_policy?: string | null;
+  memory_bytes?: number | string | null;
+  clear_memory?: boolean;
   clear?: boolean;
 }
 
 export function setDuck(pond: string, body: DuckOverrideBody): Promise<void> {
   return postJSON(pondPath(pond, 'duck'), body);
+}
+
+// ─── Catchment & Pond resources (slots, budget, traces, rollups) ──────────────
+
+export interface ResourceRollup {
+  period: string; // YYYY-MM-DD | YYYY-MM | YYYY
+  min_memory_bytes: number;
+  mean_memory_bytes: number;
+  max_memory_bytes: number;
+  min_cpu_percent: number;
+  mean_cpu_percent: number;
+  max_cpu_percent: number;
+  samples: number;
+  active_seconds: number;
+  runs: number;
+}
+
+export interface ResourceRollups {
+  day: ResourceRollup[];
+  month: ResourceRollup[];
+  year: ResourceRollup[];
+}
+
+export interface ResourceTracePoint {
+  t: string;
+  memory_bytes: number;
+  cpu_percent: number;
+}
+
+export interface RunTraceSession {
+  f: string;
+  started_at: string | null;
+  finished_at: string | null;
+  status: string;
+  place: string;
+  peak_memory_bytes: number | null;
+  mean_memory_bytes: number | null;
+  min_memory_bytes: number | null;
+  peak_cpu_percent: number | null;
+  mean_cpu_percent: number | null;
+  min_cpu_percent: number | null;
+  samples: ResourceTracePoint[];
+}
+
+export interface RecentCatchmentBucket {
+  t: string;
+  memory_bytes: number;
+  cpu_percent: number;
+  by_scope: Record<string, { memory_bytes: number; cpu_percent: number }>;
+}
+
+export interface CatchmentResources {
+  run_slots: number;
+  default_run_slots: number;
+  run_slots_overridden: boolean;
+  memory_budget_bytes: number;
+  auto_memory_budget_bytes: number;
+  memory_budget_overridden: boolean;
+  slot_bytes: number | null;
+  slots_used: number;
+  slots_free: number | null;
+  apps_reserved_bytes: number;
+  records_reserved_bytes: number;
+  records_running: boolean;
+  waiting: { pond: string; id: string; need: number; waiting_since: string }[];
+  host: {
+    physical_bytes: number;
+    cpu_count: number;
+    host_used_bytes: number | null;
+    host_cpu_percent: number | null;
+  };
+  active_local: Record<string, { memory_bytes: number; cpu_percent: number }>;
+  recent: RecentCatchmentBucket[];
+  rollups: ResourceRollups;
+  records_rollups: ResourceRollups;
+}
+
+export interface PondResources {
+  id: string;
+  name: string;
+  major: number;
+  is_app: boolean;
+  place: string;
+  memory: {
+    slots: number;
+    of: number;
+    need: number;
+    waiting_since: string | null;
+    position: number | null;
+    declared_bytes: number | null;
+    override_bytes: number | null;
+    effective_bytes: number | null;
+    slot_bytes: number | null;
+  } | null;
+  memory_budget_bytes: number;
+  run_slots: number;
+  slot_bytes: number | null;
+  traces: RunTraceSession[];
+  rollups: ResourceRollups;
+}
+
+export function fetchCatchmentResources(): Promise<CatchmentResources> {
+  return getJSON<CatchmentResources>('/catchment/resources');
+}
+
+export async function putCatchmentResources(body: {
+  run_slots?: number | null;
+  reset_run_slots?: boolean;
+  memory_budget?: number | string | null;
+  reset_memory_budget?: boolean;
+}): Promise<CatchmentResources> {
+  const res = await fetch(`${apiBase()}/catchment/resources`, {
+    method: 'PUT',
+    headers: authHeaders({ 'content-type': 'application/json' }),
+    body: JSON.stringify(body),
+  });
+  if (res.status === 401) throw new UnauthorizedError();
+  if (!res.ok) {
+    let detail = `PUT /catchment/resources → ${res.status}`;
+    try {
+      const err = await res.json();
+      if (err?.detail) detail = String(err.detail);
+    } catch {}
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+export function fetchPondResources(pond: string): Promise<PondResources> {
+  return getJSON<PondResources>(pondPath(pond, 'resources'));
 }
 
 // ─── Cloud config (Catchment-level: the data-plane target + Duck Pools) ───────

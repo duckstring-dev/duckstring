@@ -4,6 +4,8 @@ and the waiting status."""
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from duckstring.catchment.db import connect, migrate
@@ -62,10 +64,10 @@ def test_no_slots_configured_sends_no_limit(tmp_path, monkeypatch):
 
 
 def test_declared_memory_is_the_whole_runs_and_takes_the_slots_that_cover_it(tmp_path, monkeypatch):
-    # 4 GB slots: 3 GB fits in one, 5 GB needs two, more than the machine asks for every slot
+    # 4 GB slots: 3 GB takes three quarters of one, 5 GB needs two, more than the machine asks for every slot
     d = _driver(tmp_path, monkeypatch, slots="4", budget="16GB",
                 ponds=(("a", 5 * 10**9), ("b", None), ("c", 3 * 10**9), ("d", 40 * 10**9)))
-    assert [d.state.ponds[p].slot_need for p in ("a@1", "b@1", "c@1", "d@1")] == [2, 1, 1, 4]
+    assert [d.state.ponds[p].slot_need for p in ("a@1", "b@1", "c@1", "d@1")] == [2, 1, 0.75, 4]
     d.refresh_now("b@1")  # b takes one slot... and, alone, the spare ones, less one kept while a has demand
     d.refresh_now("a@1")
     a_job = _begin(d, "a@1")
@@ -171,3 +173,42 @@ def test_no_cgroup_files_leaves_physical_memory(tmp_path, monkeypatch):
 
     monkeypatch.setattr(driver, "_CGROUP_MEMORY_FILES", (str(tmp_path / "absent"),))
     assert driver._container_memory_limit() is None
+
+
+def test_a_pond_declaring_less_than_a_slot_takes_only_what_it_declares(tmp_path, monkeypatch):
+    # 4 GB slots, two of them: four Ponds declaring 1 GB each fit in one slot's worth, all at once, and each
+    # DuckDB gets its declaration (no spare: that goes only to Ponds that took whole slots)
+    d = _driver(tmp_path, monkeypatch, ponds=tuple((n, 10**9) for n in "abcd") + (("e", None),))
+    assert [d.state.ponds[f"{n}@1"].slot_need for n in "abcde"] == [0.25, 0.25, 0.25, 0.25, 1]
+    for n in "abcd":
+        d.refresh_now(f"{n}@1")
+    assert all(_begin(d, f"{n}@1")[0]["memory_limit"] == "1000MB" for n in "abcd")
+    d.refresh_now("e@1")  # the slot the four leave is e's
+    assert _begin(d, "e@1")[0]["memory_limit"] == "4000MB"
+    st = {p["id"]: p for p in d.status()["ponds"]}
+    assert st["a@1"]["memory"]["slots"] == 0.25 and st["a@1"]["memory"]["need"] == 0.25
+
+
+def test_a_small_declaration_never_falls_below_duckdbs_floor(tmp_path, monkeypatch):
+    d = _driver(tmp_path, monkeypatch, ponds=(("a", 10**6),))
+    assert d.state.ponds["a@1"].slot_need == pytest.approx(256 / 4000)
+    d.refresh_now("a@1")
+    assert _begin(d, "a@1")[0]["memory_limit"] == "256MB"
+
+
+def test_idle_ducks_are_stopped_longest_idle_first_when_memory_runs_short(tmp_path, monkeypatch):
+    d = _driver(tmp_path, monkeypatch)  # two 4 GB slots
+    d.refresh_now("a@1")  # one slot, the other kept while b and c could run: 4 GB + its process in flight
+    assert d.state.pond_states["a@1"].slots == 1
+    now = datetime.now(timezone.utc)
+    d._idle_since.update({"b@1": now - timedelta(seconds=20), "c@1": now - timedelta(seconds=5)})
+    d.jobs["b@1"], d.jobs["c@1"] = [], []
+    d.physical_memory = 9 * 10**9  # room for both idle Ducks
+    d._stop_idle_under_pressure(now)
+    assert d.jobs["b@1"] == [] and d.jobs["c@1"] == []
+    d.physical_memory = 5 * 10**9  # 4.375 GB usable: 4.15 GB in flight and 0.4 GB idle don't fit
+    d._stop_idle_under_pressure(now)
+    assert [j["kind"] for j in d.jobs["b@1"]] == ["shutdown"]  # the longest idle goes; that's enough
+    assert d.jobs["c@1"] == []
+    d._stop_idle_under_pressure(now)  # b, still exiting, isn't sent another
+    assert len(d.jobs["b@1"]) == 1

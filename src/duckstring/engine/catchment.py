@@ -15,6 +15,7 @@ fixpoint, exactly as the playground does.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -668,8 +669,11 @@ def _must_run(s: EngineState, pid: PondId) -> bool:
 # slots when it goes from idle to busy and gives them back when nothing of its Pond is in flight; a pipelined
 # Run of a busy Pond takes none. A Pond ready to start without a slot isn't started: its demand keeps
 # collecting, and the Run it gets when its turn comes stamps its Sources' freshness then. FIFO by when a Pond
-# began waiting, no backfilling (a head that can't fit holds the queue), and slots still free with nobody
-# waiting go to the Ponds admitted in that pass, leaving one free while other demand is outstanding.
+# began waiting, no backfilling (a head that can't fit holds the queue), and whole slots still free with nobody
+# waiting go to the Ponds admitted in that pass that took whole slots, leaving one free while other demand is
+# outstanding. A Pond declaring less than a slot needs only that fraction of one, and keeps to it (2026-12-15).
+
+_SLOT_EPS = 1e-9  # fractional slot needs: sums compared with this much slack
 
 
 def _in_flight(s: EngineState, pid: PondId) -> bool:
@@ -708,7 +712,7 @@ def restore_slots(s: EngineState) -> None:
     for pid, ps in s.pond_states.items():
         cap = s.slot_capacity.get(s.ponds[pid].pool)
         if cap is not None and not ps.slots and _in_flight(s, pid):
-            ps.slots = max(1, min(s.ponds[pid].slot_need, cap))
+            ps.slots = min(s.ponds[pid].slot_need, cap)
 
 
 def _release_slots(s: EngineState) -> None:
@@ -735,8 +739,8 @@ def _admit(s: EngineState, ready: list[PondId], now: datetime, admitted: list[Po
                        key=lambda pid: (s.pond_states[pid].slot_wait_since, pid))
         for pid in queue:
             ps = s.pond_states[pid]
-            need = cap if ps.slot_exclusive else max(1, min(s.ponds[pid].slot_need, cap))
-            if need > free:
+            need = cap if ps.slot_exclusive else min(s.ponds[pid].slot_need, cap)
+            if need > free + _SLOT_EPS:
                 break  # no backfilling: the head holds the queue until its slots free
             start_pond_run(s, pid, now)
             ps.slots, ps.slot_exclusive, ps.slot_wait_since = need, False, None
@@ -747,19 +751,21 @@ def _admit(s: EngineState, ready: list[PondId], now: datetime, admitted: list[Po
 
 
 def _share_spare(s: EngineState, admitted: list[PondId]) -> None:
-    """At the end of a pass, once demand has finished flowing: slots still free in a group nobody is waiting
-    in go to the Ponds admitted in this pass, in queue order, keeping one free whenever the group has another
-    Pond that could run. (Shared any earlier, the first Ponds admitted would take slots that Ponds the same
+    """At the end of a pass, once demand has finished flowing: whole slots still free in a group nobody is
+    waiting in go to the Ponds admitted in this pass that took whole slots, in queue order, keeping one free
+    whenever the group has another Pond that could run. A Pond that declared less than a slot keeps to its
+    declaration. (Shared any earlier, the first Ponds admitted would take slots that Ponds the same
     pass makes ready a moment later need. Keeping one only while other demand was outstanding wasn't enough:
     a Refresh of another Pond seconds later, unknowable in advance, then waited for the whole Run.)"""
     for group, cap in s.slot_capacity.items():
         members = [pid for pid in s.ponds if s.ponds[pid].pool == group]
-        takers = [pid for pid in admitted if s.ponds[pid].pool == group and s.pond_states[pid].slots < cap]
+        takers = [pid for pid in admitted if s.ponds[pid].pool == group
+                  and 1 - _SLOT_EPS <= s.pond_states[pid].slots < cap]
         if not takers or any(s.pond_states[pid].slot_wait_since is not None for pid in members):
             continue
         free = cap - sum(s.pond_states[pid].slots for pid in members)
         others = any(pid not in admitted and not (s.ponds[pid].is_draw or s.ponds[pid].is_spout) for pid in members)
-        spare = free - (1 if others else 0)
+        spare = math.floor(free + _SLOT_EPS) - (1 if others else 0)
         i = 0
         while spare > 0:
             s.pond_states[takers[i % len(takers)]].slots += 1

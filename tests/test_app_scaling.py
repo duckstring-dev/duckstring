@@ -358,17 +358,18 @@ def test_a_newer_load_header_isnt_overwritten_by_an_older_report_load_file(tmp_p
         load.write_text("0.95")
         old = time.time() - 5
         os.utime(load, (old, old))
-        inst = SimpleNamespace(id=1, proc=proc, samplers={}, log_path=log, cpu=None, memory=None,
-                               load=(0.2, time.monotonic()))  # the header, just now
+        inst = SimpleNamespace(id=1, key="app@1", proc=proc, samplers={}, log_path=log, cpu=None, memory=None,
+                               last_resource_at=0.0, load=(0.2, time.monotonic()))  # the header, just now
         view = {"app": {"memory": None}}
-        AppSupervisor._sample(None, inst, view)
+        sup = SimpleNamespace(driver=None)
+        AppSupervisor._sample(sup, inst, view)
         assert inst.load[0] == 0.2
         load.write_text("0.6")  # report_load, now: newer than the header
-        AppSupervisor._sample(None, inst, view)
+        AppSupervisor._sample(sup, inst, view)
         assert inst.load[0] == 0.6
         inst.load = None
         load.write_text("0.4")
-        AppSupervisor._sample(None, inst, view)
+        AppSupervisor._sample(sup, inst, view)
         assert inst.load[0] == 0.4
     finally:
         proc.kill()

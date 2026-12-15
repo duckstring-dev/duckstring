@@ -467,7 +467,7 @@ export function App() {
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 10.5, fontWeight: 600, color: '#71717a', letterSpacing: '0.07em', textTransform: 'uppercase' }}>
               <span>{bottomOpen ? '▾' : '▸'}</span>
-              <span>{appId ? 'App Instances & Timing' : 'Runs & Timing'}</span>
+              <span>{appId ? 'App Instances & Resources' : 'Runs, Timing & Resources'}</span>
               {!bottomOpen && failedCount > 0 && (
                 <span style={{ color: '#f87171', fontWeight: 600, textTransform: 'none', letterSpacing: 0 }}>
                   · {failedCount} failed

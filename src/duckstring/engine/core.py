@@ -167,9 +167,10 @@ class Pond:
     # tracks ``end_f`` and cross-Pool visibility never lags.
     async_persist: bool = False
     # Memory slots (plans/memory-budget.md): how many of its machine's slots this Pond's Duck needs when it
-    # goes from idle to busy (more when a Ripple declares more memory than one slot holds). Used only when the
-    # Pond's ``pool`` has a slot capacity (``EngineState.slot_capacity``).
-    slot_need: int = 1
+    # goes from idle to busy: whole slots covering a declaration larger than one slot, a fraction of one for a
+    # declaration smaller than a slot (it takes only what it declares), else one. Used only when the Pond's
+    # ``pool`` has a slot capacity (``EngineState.slot_capacity``).
+    slot_need: float = 1
 
 
 @dataclass
@@ -307,8 +308,8 @@ class PondState:
     # Memory slots (plans/memory-budget.md). ``slots``: held by this Pond's Duck while it has a Run in flight
     # (0 when idle). ``slot_wait_since``: when it became ready to start and couldn't get them (its place in
     # the FIFO queue; None when not waiting). ``slot_exclusive``: its next Run asks for every slot (a retry
-    # after running out of memory). Soft, like the throttle.
-    slots: int = 0
+    # after running out of memory). Soft, like the throttle. A fraction when the Pond declares less than a slot.
+    slots: float = 0
     slot_wait_since: datetime | None = None
     slot_exclusive: bool = False
     # Where each Run read its Sources up to, by the Run's freshness: ``{f: {source: changed_f}}``, recorded when the

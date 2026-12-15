@@ -92,12 +92,15 @@ Removes a registration. For a Catchment on this machine, asks whether to delete 
 ### `settings`
 
 ```bash
-duckstring catchment settings [-c NAME] [--data-root URI] [--share-store URI]
+duckstring catchment settings [-c NAME] [--data-root URI] [--share-store URI] [--run-slots N]
+                              [--memory-budget SIZE]
 ```
 
 Shows the Catchment's cloud configuration, including whether cloud compute is enabled. With `--data-root`, sets where published tables are stored (`s3://`, `gs://`, `az://`, `abfss://` or a shared path). The data root can only be changed before any Pond has published data. The data root's scheme picks the Catchment's cloud (`s3://` AWS, `az://` or `abfss://` Azure, `gs://` Google Cloud), and cloud compute is enabled once that cloud's credentials are available to the Catchment. The output's `compute` line says whether it is, and why not.
 
 With `--share-store`, sets where [Shares](#shares) live by default: a Share made without `--store` is kept at the share store followed by its name. Existing Shares keep their stores, and an empty value removes the setting. The output's `shares` line shows it.
+
+With `--run-slots` and `--memory-budget`, sets how the Ducks on the Catchment's own machine share its memory: the budget, such as `12GB`, divided into that many [memory slots](../environment.md#ducks) (`0` turns them off). `default` for either reverts to the environment variable or the built-in default. The settings persist across restarts and apply to Runs that start after the change. The output's `memory` line shows them.
 
 ### `rotate-keys`
 

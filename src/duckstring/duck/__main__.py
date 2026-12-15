@@ -89,6 +89,146 @@ def _poll_delay(idle_rounds: int) -> float:
     return min(_POLL_MIN_S * (2 ** idle_rounds), _POLL_MAX_S)
 
 
+class _RunResourceMonitor:
+    """Samples the Duck's process tree while Pond Runs are in flight, and only then (observability only).
+
+    Polls RSS and CPU in memory every ~1.5s, so a short Run (<15s) still gets an accurate min/mean/peak, and
+    emits a ``resource_sample`` event every 15s during a longer one. A Run's entry ends with its own
+    ``run_completed``/``contract_failed``/``failed`` (its summary rides on that event), or without a summary
+    when a completion at a later freshness overtakes it (a Ripple's Run coalesces the demand below it, so an
+    earlier Run need never complete on its own), when it is ``released`` or parked on a missing Source, and in
+    any case once the Duck is idle. The process tree's memory is shared by every Run in flight on this Duck.
+    """
+
+    _SAMPLE_EVERY_S = 1.5
+    _EMIT_EVERY_S = 15.0
+
+    def __init__(self) -> None:
+        self._runs: dict[datetime, dict] = {}
+        self._samplers: dict[int, object] = {}
+        self._last_sample: float = 0.0
+
+    def active(self) -> bool:
+        return bool(self._runs)
+
+    def _read(self) -> tuple[int, float] | None:
+        try:
+            import psutil
+
+            pid = os.getpid()
+            root = self._samplers.get(pid) or psutil.Process(pid)
+            procs = [root, *root.children(recursive=True)]
+            rss, cpu, seen = 0, 0.0, {}
+            for p in procs:
+                p = self._samplers.get(p.pid, p)
+                seen[p.pid] = p
+                try:
+                    cpu += p.cpu_percent(None)  # since this process's previous call (0.0 on the first)
+                    rss += p.memory_info().rss
+                except (psutil.Error, OSError):
+                    continue
+            self._samplers = seen
+            cpu_pct = min(100.0, max(0.0, cpu / (psutil.cpu_count() or 1)))
+            return int(rss), round(cpu_pct, 2)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _fold(st: dict, rss: int, cpu: float | None, now_iso: str) -> None:
+        st["min_mem"] = rss if st["n_mem"] == 0 else min(st["min_mem"], rss)
+        st["max_mem"] = max(st["max_mem"], rss)
+        st["sum_mem"] += rss
+        st["n_mem"] += 1
+        if cpu is not None:
+            st["min_cpu"] = cpu if st["n_cpu"] == 0 else min(st["min_cpu"], cpu)
+            st["max_cpu"] = max(st["max_cpu"], cpu)
+            st["sum_cpu"] += cpu
+            st["n_cpu"] += 1
+        st["last_point"] = {"t": now_iso, "memory_bytes": rss, "cpu_percent": cpu or 0.0}
+        if st["first_point"] is None:
+            st["first_point"] = st["last_point"]
+
+    def begin(self, f: datetime) -> None:
+        now_m = time.monotonic()
+        if f in self._runs:
+            return
+        self._runs[f] = {
+            "min_mem": 0, "max_mem": 0, "sum_mem": 0, "n_mem": 0,
+            "min_cpu": 0.0, "max_cpu": 0.0, "sum_cpu": 0.0, "n_cpu": 0,
+            "last_emit": now_m, "emitted": 0, "first_point": None, "last_point": None,
+        }
+        point = self._read()
+        self._last_sample = now_m
+        if point and point[0] > 0:
+            # Memory only: the CPU reading covers the time since the previous sample, which may be idle time
+            # before this Run (it primes the counters for the next sample).
+            self._fold(self._runs[f], point[0], None, _now().isoformat())
+
+    def tick(self, core: DuckCore) -> None:
+        if not self._runs:
+            return
+        now_m = time.monotonic()
+        if now_m - self._last_sample < self._SAMPLE_EVERY_S:
+            return
+        self._last_sample = now_m
+        point = self._read()
+        if not point or point[0] <= 0:
+            return
+        rss, cpu = point
+        now_iso = _now().isoformat()
+        for f, st in self._runs.items():
+            self._fold(st, rss, cpu, now_iso)
+            if now_m - st["last_emit"] >= self._EMIT_EVERY_S:
+                st["last_emit"] = now_m
+                st["emitted"] += 1
+                core.events.append(Event(
+                    kind="resource_sample", f=f,
+                    resources={"sampled_at": now_iso, "memory_bytes": rss, "cpu_percent": cpu},
+                ))
+
+    def _finish(self, f: datetime) -> dict | None:
+        st = self._runs.pop(f, None)
+        if st is None:
+            return None
+        point = self._read()
+        if point and point[0] > 0:
+            self._fold(st, point[0], point[1], _now().isoformat())
+        if st["n_mem"] == 0:
+            return None
+        samples: list[dict] = []
+        if st["emitted"] == 0 and st["first_point"] is not None:
+            samples.append(st["first_point"])
+        if st["last_point"] is not None and (not samples or samples[-1]["t"] != st["last_point"]["t"]):
+            samples.append(st["last_point"])
+        n_cpu = max(1, st["n_cpu"])
+        return {
+            "peak_memory_bytes": int(st["max_mem"]),
+            "mean_memory_bytes": int(round(st["sum_mem"] / st["n_mem"])),
+            "min_memory_bytes": int(st["min_mem"]),
+            "peak_cpu_percent": round(float(st["max_cpu"]), 2),
+            "mean_cpu_percent": round(float(st["sum_cpu"] / n_cpu), 2),
+            "min_cpu_percent": round(float(st["min_cpu"]), 2),
+            "emitted_samples": int(st["emitted"]),
+            "samples": samples,
+        }
+
+    def settle(self, events: list[Event], idle: bool) -> None:
+        """End the entries the events just buffered close (attaching a Run's summary to its own event), and
+        every entry once the Duck is idle."""
+        for ev in events:
+            if ev.kind in ("run_completed", "contract_failed", "failed"):
+                ev.resources = self._finish(ev.f)
+                if ev.kind == "run_completed":  # every Ripple is at ev.f or later: older Runs are done too
+                    for f in [f for f in self._runs if f < ev.f]:
+                        self._runs.pop(f, None)
+            elif ev.kind in ("released", "missing_source"):
+                self._runs.pop(ev.f, None)
+            elif ev.kind == "pond_failed":
+                self._runs.clear()
+        if idle:
+            self._runs.clear()
+
+
 def serve(core: DuckCore, executor: RippleExecutor, client: CatchmentClient,
           orphan_after: float | None = None) -> None:
     """Single-threaded event loop fed by a poll thread (jobs) and executor callbacks (completions).
@@ -201,6 +341,7 @@ def serve(core: DuckCore, executor: RippleExecutor, client: CatchmentClient,
 
     shutdown_requested = False
     idle_memory = None  # the floor the Catchment set for this Duck's idle times (begin_run's idle_memory)
+    resmon = _RunResourceMonitor()
     try:
         while True:
             try:
@@ -208,6 +349,7 @@ def serve(core: DuckCore, executor: RippleExecutor, client: CatchmentClient,
             except queue.Empty:
                 kind, data = None, None
 
+            mark = len(core.events)  # the events this round buffers (resmon.settle)
             try:
                 if kind == "job":
                     if data.get("kind") == "shutdown":
@@ -254,8 +396,10 @@ def serve(core: DuckCore, executor: RippleExecutor, client: CatchmentClient,
                                           client.app_data_transport(), records_ca=data["app_data"].get("records_ca"))
                         if data.get("rebuild"):
                             executor.wipe()  # cold reset: the run rebuilds from scratch
+                        run_f = datetime.fromisoformat(data["f"])
+                        resmon.begin(run_f)
                         _launch(core.begin_run(
-                            datetime.fromisoformat(data["f"]), _now(),
+                            run_f, _now(),
                             retry_immediately=data.get("immediate_retries", 0),
                             force=data.get("force", False),
                             previous_f=datetime.fromisoformat(prev) if prev else NEVER,
@@ -320,6 +464,8 @@ def serve(core: DuckCore, executor: RippleExecutor, client: CatchmentClient,
                             error=_msg(exc), traceback=_tb(exc),
                         ))
 
+                resmon.settle(core.events[mark:], idle=core.idle() and inflight == 0)
+                resmon.tick(core)
                 core.flush(client.post_event)
                 if idle_memory and core.idle() and inflight == 0:
                     executor.set_memory_limit(idle_memory)  # nothing in flight: release DuckDB's cache

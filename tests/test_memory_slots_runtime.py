@@ -58,8 +58,10 @@ def test_ducks_run_under_their_slots_limit_and_wait_their_turn(slotted, tmp_path
     time.sleep(0.5)
     status = {p["name"]: p for p in httpx.get(f"{url}/api/status", timeout=5.0).json()["ponds"]}
     assert [status[n]["status"] for n in names].count("waiting") == 1  # two slots, three Ponds
-    assert status["m3"]["memory"] == {"slots": 0, "of": 2, "need": 1, "waiting_since": status["m3"]["memory"]
-                                      ["waiting_since"], "position": 1, "declared_bytes": None}
+    memory = status["m3"]["memory"]
+    assert {k: memory[k] for k in ("slots", "of", "need", "position", "declared_bytes")} == {
+        "slots": 0, "of": 2, "need": 1, "position": 1, "declared_bytes": None}
+    assert memory["waiting_since"]
 
     def published(name):
         try:

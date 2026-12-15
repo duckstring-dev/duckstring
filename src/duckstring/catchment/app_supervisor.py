@@ -152,6 +152,8 @@ class Instance:
     next_ticket: int = 0
     memory_limit: str | None = None
     samplers: dict = field(default_factory=dict)  # pid -> psutil.Process, for CPU between samples
+    rss_bytes: int = 0  # last sampled resident memory of the process tree
+    last_resource_at: float = 0.0  # monotonic timestamp of the last 15s persisted resource sample
     reserve_key: str = ""  # where its memory is set aside (Driver.app_reserved): the App's key, or one per instance
     # On another machine (plans/app-scaling.md): its launcher record, its tunnel, what its agent reported.
     where: str = "catchment"
@@ -229,6 +231,10 @@ class AppSupervisor:
         driver.app_leases = self.leases
         driver.app_activity = self.activity
         driver.app_metrics = self.metrics
+        self._records_samplers: dict = {}
+        self._records_last_sample: float = 0.0
+        self._records_session_id: str | None = None
+        self._records_pid: int | None = None
 
     # ─── serving a request ──────────────────────────────────────────────────
 
@@ -533,8 +539,20 @@ class AppSupervisor:
                 rss += proc.memory_info().rss
             inst.samplers = seen
             inst.cpu = cpu / 100.0 / (psutil.cpu_count() or 1)
-            limit = view["app"].get("memory")
+            inst.rss_bytes = rss
+            # Pressure against the memory it was given: the operator's override, else the declared memory.
+            effective = getattr(self.driver, "_effective_memory", None)
+            limit = (effective(inst.key) if effective is not None else 0) or view["app"].get("memory")
             inst.memory = rss / limit if limit else None
+            now_m = time.monotonic()
+            if now_m - inst.last_resource_at >= 15.0:
+                inst.last_resource_at = now_m
+                rec = getattr(self.driver, "record_process_sample", None)
+                if rec is not None:
+                    try:
+                        rec(inst.key, str(inst.id), rss, inst.cpu * 100.0)
+                    except Exception:
+                        pass
         except (psutil.Error, OSError):
             pass
         path = inst.log_path.parent.parent / "load" / str(inst.id)
@@ -1206,6 +1224,10 @@ class AppSupervisor:
             shutil.rmtree(inst.log_path.parent.parent / "holds", ignore_errors=True)
         shutil.rmtree(app_spill_dir(inst.log_path.parent.parent, inst.id), ignore_errors=True)  # its process has gone
         self.driver.app_release(inst.reserve_key or inst.key, process=process)
+        if last and not inst.remote:
+            clr = getattr(self.driver, "clear_active_resource", None)
+            if clr is not None:
+                clr(inst.key)
         db = self.driver.db
         with locked(db):
             db.execute("UPDATE app_instance SET stopped_at = ?, stop_reason = ?, exit_code = ? "
@@ -1290,6 +1312,47 @@ class AppSupervisor:
             else:
                 self._sample(inst, view)
                 self._write_freshness(inst.key, app_runtime_dir(self.root, view["name"], view["major"]))
+        self._sample_records(now)
+
+    def _sample_records(self, now: float) -> None:
+        """Sample managed Records PostgreSQL every 15s while running (a 'run' = one Catchment wake/start)."""
+        records = getattr(self.driver, "records", None)
+        pid = records.managed_pid() if records is not None else None
+        if pid is None:
+            if self._records_pid is not None:
+                self._records_pid = None
+                self._records_samplers = {}
+                self._records_session_id = None
+                clr = getattr(self.driver, "clear_active_resource", None)
+                if clr is not None:
+                    clr("#records")
+            return
+        if pid != self._records_pid or self._records_session_id is None:
+            self._records_pid = pid
+            self._records_samplers = {}
+            self._records_session_id = f"pg-{pid}-{_now_iso()}"
+            self._records_last_sample = 0.0
+        if now - self._records_last_sample < 15.0:
+            return
+        self._records_last_sample = now
+        try:
+            import psutil
+
+            root = self._records_samplers.get(pid) or psutil.Process(pid)
+            procs = [root, *root.children(recursive=True)]
+            cpu, rss, seen = 0.0, 0, {}
+            for proc in procs:
+                proc = self._records_samplers.get(proc.pid, proc)
+                seen[proc.pid] = proc
+                cpu += proc.cpu_percent(None)
+                rss += proc.memory_info().rss
+            self._records_samplers = seen
+            cpu_pct = cpu / (psutil.cpu_count() or 1)
+            rec = getattr(self.driver, "record_process_sample", None)
+            if rec is not None:
+                rec("#records", self._records_session_id, rss, cpu_pct)
+        except Exception:
+            pass
 
     def _near_time_limit(self, inst: Instance, view: dict, now: float) -> bool:
         """Whether a remote instance is within an hour of its backend's execution limit (Cloud Run and Container

@@ -35,18 +35,21 @@ const clock = (msVal: number): string => {
 
 export function TraceChart({
   points, selectedKey = null, onSelect, durations = true, empty = 'No completed runs yet.',
+  width = 256, height = 100,
 }: {
   points: TracePointView[];
   selectedKey?: string | null;
   onSelect?: (key: string) => void;
   durations?: boolean;
   empty?: string;
+  width?: number;
+  height?: number;
 }) {
   const [hover, setHover] = useState<number | null>(null);
-  const W = 256;
-  const H = 100;
+  const W = width;
+  const H = height;
   const padL = 6;
-  const padR = 46;
+  const padR = width > 400 ? 56 : 46;
   const padT = 10;
   const padB = 14;
 

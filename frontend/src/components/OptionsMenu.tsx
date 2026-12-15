@@ -7,6 +7,7 @@ import type { AccessLevel } from '@/lib/api';
 import { SecretsMenu } from './SecretsMenu';
 import { AlertsMenu } from './AlertsMenu';
 import { CloudMenu } from './CloudMenu';
+import { ResourcesMenu } from './ResourcesMenu';
 
 // The caller's API access level as three capabilities — Manage | Demand | Read — each prefixed with a
 // green ✓ when the key grants it, a grey – when not. (Moved off the always-on badge into the menu.)
@@ -88,7 +89,7 @@ export function TopBar() {
   );
 
   const [open, setOpen] = useState(false);
-  const [panel, setPanel] = useState<'secrets' | 'alerts' | 'cloud' | null>(null);
+  const [panel, setPanel] = useState<'secrets' | 'alerts' | 'cloud' | 'resources' | null>(null);
   const isMobile = useIsMobile();
   // Cloud is enabled but its credentials are being rejected — remote compute is silently broken, so we
   // flag it persistently (on the closed bar, and beside the Cloud menu item) not just inside the menu.
@@ -181,6 +182,13 @@ export function TopBar() {
             <span>Catalog</span>
             <span style={{ color: '#71717a', fontSize: 11 }}>⊟</span>
           </button>
+          <button
+            style={{ ...menuItem, color: panel === 'resources' ? '#e4e4e7' : '#d4d4d8' }}
+            onClick={() => setPanel(panel === 'resources' ? null : 'resources')}
+          >
+            <span>Resources</span>
+            <span style={{ color: '#71717a', fontSize: 11 }}>›</span>
+          </button>
           {isFull && (
             <button
               style={{ ...menuItem, color: panel === 'secrets' ? '#e4e4e7' : '#d4d4d8' }}
@@ -217,6 +225,7 @@ export function TopBar() {
           {panel === 'secrets' && <Popout onClose={() => setPanel(null)}><SecretsMenu onClose={() => setPanel(null)} /></Popout>}
           {panel === 'alerts' && <Popout onClose={() => setPanel(null)}><AlertsMenu onClose={() => setPanel(null)} /></Popout>}
           {panel === 'cloud' && <CloudMenu onClose={() => setPanel(null)} />}
+          {panel === 'resources' && <ResourcesMenu onClose={() => setPanel(null)} />}
         </div>
       )}
     </div>
