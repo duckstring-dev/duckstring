@@ -430,8 +430,9 @@ export function ResourceChart({
     const traces: RunTraceSession[] = pondData?.traces ?? [];
     const safeIdx = Math.min(traceIndex, Math.max(0, traces.length - 1));
     const activeTrace = traces[safeIdx] ?? null;
-    const limitBytes = pondData?.memory?.effective_bytes
-      ?? (pondData?.memory && pondData.slot_bytes ? pondData.memory.need * pondData.slot_bytes : null);
+    const limitBytes = pondData?.memory && pondData.slot_bytes && pondData.memory.need > 0
+      ? Math.max(256_000_000, Math.round(pondData.memory.need * pondData.slot_bytes))
+      : pondData?.memory?.effective_bytes ?? null;
 
     let points: BandPoint[] = [];
     let showBand = true;

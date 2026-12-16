@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { fetchAlerts, fetchLineage, fetchRuns, fetchSecrets, openApp, testSpout, type RawAlertChannel, type RawLineageRipple } from '@/lib/api';
 import { formatBytes, formatBytesInput, formatSlots, slotsWord } from '@/lib/resources';
 import { useLiveStore, appState, atLeast, formatAge, mapRun, parseTs, runKey, stateColor, THEME_AMBER, THEME_DEMAND, THEME_SUCCESS, THEME_DANGER, THEME_BLOCKED, THEME_WAKE, THEME_BRAND } from '@/lib/store';
-import { FreshnessAge, useNow } from '@/lib/clock';
+import { FreshnessAge, useNow, useSmoothNow } from '@/lib/clock';
 import { computePipelines } from '@/lib/pipelines';
 import type { Pond, PondInfo, PondRun } from '@/lib/types';
 import { AlertChannelForm, ChannelRow } from './AlertsMenu';
@@ -153,7 +153,7 @@ function StatusBox({ info, ponds, canControl }: { info: PondInfo; ponds: Record<
     const { position, need, of } = info.memory;
     return (
       <StatusCard color={THEME_AMBER} title="Waiting for memory">
-        {position === 1 ? 'Next' : `Number ${position}`} in the queue for this machine’s memory. It needs {need} of {of} slots.
+        {position === 1 ? 'Next' : `Number ${position}`} in the queue for this machine’s memory. It needs {formatSlots(need)} of {of} {slotsWord(need)}.
       </StatusCard>
     );
   }
@@ -1260,14 +1260,12 @@ function CatchmentOverview() {
   const active = useMemo(() => {
     const failed: Pond[] = [];
     const blocked: Pond[] = [];
-    const running: Pond[] = [];
     for (const p of pondList) {
       const st = pondViews[p.id]?.status;
       if (st === 'failed' || st === 'killed') failed.push(p);
       else if (st === 'blocked') blocked.push(p);
-      else if (st === 'running') running.push(p);
     }
-    return { failed, blocked, running };
+    return { failed, blocked };
   }, [pondList, pondViews]);
 
   const scheduled = useMemo(() => {
@@ -1324,13 +1322,6 @@ function CatchmentOverview() {
         </div>
       )}
 
-      {active.running.length > 0 && (
-        <div>
-          <Label>Running</Label>
-          {active.running.map((p) => jumpRow(p, THEME_BRAND, 'running'))}
-        </div>
-      )}
-
       {scheduled.length > 0 && (
         <div>
           <Label>Active Refreshes & Taps</Label>
@@ -1350,11 +1341,12 @@ function PondStatsGrid({ pondId, runs }: { pondId: string; runs: PondRun[] }) {
   const view = useLiveStore((s) => s.pondViews[pondId]);
   const info = useLiveStore((s) => s.pondInfo[pondId]);
   const running = view?.status === 'running';
-  const now = useNow(running);
+  const now = useSmoothNow(running);
   if (!view) return null;
 
   const activeRun = running ? runs.find((r) => r.status === 'running' && r.startedAt) : null;
-  const elapsedMs = activeRun?.startedAt ? Math.max(0, now - parseTs(activeRun.startedAt)) : null;
+  const startedMs = view.startedAt ?? (activeRun?.startedAt ? parseTs(activeRun.startedAt) : null);
+  const elapsedMs = running && startedMs != null ? Math.max(0, now - startedMs) : null;
   const elapsedText = elapsedMs !== null ? `${(elapsedMs / 1000).toFixed(elapsedMs < 10_000 ? 1 : 0)}s` : null;
   const statusAccent = stateColor(view);
   const inFlight = Math.max(0, view.runsStarted - view.runsCompleted);
@@ -1416,14 +1408,14 @@ function PondStatsGrid({ pondId, runs }: { pondId: string; runs: PondRun[] }) {
             {info.memory.effectiveBytes != null
               ? formatBytes(info.memory.effectiveBytes)
               : info.memory.slotBytes
-                ? formatBytes(info.memory.slots * info.memory.slotBytes)
+                ? formatBytes(Math.max(256_000_000, Math.round(info.memory.slots * info.memory.slotBytes)))
                 : 'default'}
             {info.memory.of > 0 && (
               <span style={{ color: '#64748b' }}>
                 {' · '}
                 {info.memory.slots > 0
                   ? `${formatSlots(info.memory.slots)}/${info.memory.of} held`
-                  : `${formatSlots(info.memory.need)}/${info.memory.of} slots`}
+                  : `${formatSlots(info.memory.need)}/${info.memory.of} ${slotsWord(info.memory.need)}`}
               </span>
             )}
           </span>

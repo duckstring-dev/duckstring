@@ -37,9 +37,16 @@ export interface Ripple {
 
 // Freshness is a ms-epoch (0 = NEVER, so formatAge renders "—"); demandF is null when the node has not been
 // asked for anything it hasn't met (vs. 0, which would be a real timestamp).
+export interface ActiveRunRef {
+  f: string;
+  startedAt: number;
+}
+
 export interface NodeView {
   status: DemandStatus;
   startF: number;
+  startedAt: number | null; // wall-clock start of the oldest in-flight Run (ms epoch), null when not running
+  activeRuns?: ActiveRunRef[]; // all simultaneous in-flight Runs of this Pond, oldest start first
   endF: number;
   demandF: number | null;
   runsStarted: number;
@@ -100,6 +107,7 @@ export interface PondInfo {
     of: number;
     need: number;
     position: number | null;
+    waitingSince?: number | null;
     declaredBytes?: number | null;
     overrideBytes?: number | null;
     effectiveBytes?: number | null;

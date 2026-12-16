@@ -60,7 +60,7 @@ export function DuckSection({ pondId, duck, flockError }: {
   const presetsReady = cloud?.backends?.[presetBackend] ?? cloud?.fargate_enabled ?? false;
   const credsInvalid = cloudEnabled && cloud?.creds_valid === false;
   const remoteSelected = target !== 'catchment';
-  const hasOverride = Object.values(duck.override).some((v) => v != null);
+  const hasOverride = Object.entries(duck.override).some(([k, v]) => k !== 'memory_bytes' && v != null);
 
   const targets = ['catchment', ...pools.filter((p) => !p.managed || presetsReady).map((p) => p.name), 'dedicated'];
   const onUnavailablePreset = !presetsReady && !!pools.find((p) => p.name === target)?.managed;

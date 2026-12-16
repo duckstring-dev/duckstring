@@ -5399,6 +5399,33 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
                             ripple_edges.append([psrc.name, rip.name])
 
                 busy = any(r["status"] == "running" for r in ripples)
+                active_runs: list[dict] = []
+                if busy:
+                    end_iso = _iso(ps.end_f) if ps.end_f != NEVER else None
+                    if end_iso is not None:
+                        rrows = self.db.execute(
+                            "SELECT f, started_at FROM pond_run "
+                            "WHERE pond_version_id = ? AND status = 'running' AND f > ? "
+                            "ORDER BY started_at ASC, f ASC",
+                            (self.meta[key]["version_id"], end_iso),
+                        ).fetchall()
+                    else:
+                        rrows = self.db.execute(
+                            "SELECT f, started_at FROM pond_run "
+                            "WHERE pond_version_id = ? AND status = 'running' "
+                            "ORDER BY started_at ASC, f ASC",
+                            (self.meta[key]["version_id"],),
+                        ).fetchall()
+                    active_runs = [{"f": rf, "started_at": rsa} for rf, rsa in rrows if rsa]
+                    if not active_runs:
+                        rip_starts = [
+                            self.state.ripple_states[rid].started_at
+                            for rid, rip in self.state.ripples.items()
+                            if rip.pond_id == key and self.state.ripple_states[rid].started_at is not None
+                        ]
+                        if rip_starts:
+                            active_runs = [{"f": ts(ps.start_f) or "", "started_at": _iso(min(rip_starts))}]
+                run_started_at = active_runs[0]["started_at"] if active_runs else None
                 # Failure/kill/block take precedence over demand state so a stalled Pond reads truthfully.
                 if ps.is_failed:
                     st = "failed"
@@ -5483,6 +5510,8 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
                     "runs_completed": ps.runs_completed,
                     "demand_f": ts(min_demand(ps.demand)),
                     "start_f": ts(ps.start_f),
+                    "started_at": run_started_at,
+                    "active_runs": active_runs,
                     "end_f": ts(ps.end_f),
                     "changed_f": ts(ps.changed_f),  # content freshness: held across a pass (no-change run)
                     # The durable-mirror watermark (plans/persist.md): output persisted to the durable

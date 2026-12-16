@@ -132,6 +132,8 @@ export interface RawPond {
   runs_completed: number;
   demand_f: string | null;
   start_f: string | null;
+  started_at?: string | null;
+  active_runs?: { f: string; started_at: string }[];
   end_f: string | null;
   d_ms: number;
   refreshes: RawRefresh[]; // recurring Refreshes, scheduled first
@@ -206,11 +208,13 @@ export interface DuckConfig {
   flock_mode: string; // 'off' | 'upgrade' | 'always'
   flock_engine: string | null;
   oom_policy: string; // 'fail_up' | 'fail'
+  memory_bytes?: number | null;
   declared: {
     duck_target?: string | null;
     flock_mode?: string | null;
     flock_engine?: string | null;
     oom_policy?: string | null;
+    memory_bytes?: number | null;
   };
   override: {
     duck_target: string | null;
@@ -219,6 +223,7 @@ export interface DuckConfig {
     flock_mode: string | null;
     flock_engine: string | null;
     oom_policy: string | null;
+    memory_bytes?: number | null;
   };
   defaults: { duck_target: string; flock_mode: string; flock_engine: string | null; oom_policy: string };
 }

@@ -2,9 +2,11 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useLiveStore, THEME_BRAND, THEME_DANGER, THEME_BLOCKED, THEME_DEMAND } from '@/lib/store';
+import { useLiveStore, parseTs, THEME_AMBER, THEME_BRAND, THEME_DANGER, THEME_BLOCKED, THEME_DEMAND, THEME_SUCCESS } from '@/lib/store';
+import { useSmoothNow } from '@/lib/clock';
 import { computePipelines, type PipelineGroup } from '@/lib/pipelines';
-import type { PondId } from '@/lib/types';
+import { formatSlots, slotsWord } from '@/lib/resources';
+import type { NodeView, Pond, PondId, PondInfo, PondRun } from '@/lib/types';
 import { TableIcon } from './PondNode';
 
 const SANS = "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
@@ -27,6 +29,513 @@ function statusDotFor(ids: PondId[], pondViews: ReturnType<typeof useLiveStore.g
   return null;
 }
 
+export interface RunningPondItem {
+  key: string; // unique per simultaneous Run: `${pondId}|${f}` (or `${pondId}` fallback)
+  id: PondId;
+  name: string;
+  startedAt: number | null;
+}
+
+/**
+ * Expand all running Ponds into one item per simultaneous in-flight Run, ordered oldest start first.
+ * Never falls back to startF (upstream data freshness can be much older than wall-clock run start).
+ */
+export function sortRunningPonds(
+  ids: PondId[],
+  pondViews: Record<PondId, NodeView>,
+  ponds: Record<PondId, Pond>,
+  runs: PondRun[],
+): RunningPondItem[] {
+  const activeRunsByPond = new Map<PondId, { f: string; startedAt: number }[]>();
+  for (const r of runs) {
+    if (r.status !== 'running' || !r.startedAt) continue;
+    const t = parseTs(r.startedAt);
+    if (!t) continue;
+    const list = activeRunsByPond.get(r.id) ?? [];
+    list.push({ f: r.f, startedAt: t });
+    activeRunsByPond.set(r.id, list);
+  }
+
+  const items: RunningPondItem[] = [];
+  for (const id of ids) {
+    const name = ponds[id]?.name ?? id;
+    const v = pondViews[id];
+    const fromStatus = v?.activeRuns && v.activeRuns.length > 0 ? v.activeRuns : null;
+    const fromRuns = !fromStatus ? activeRunsByPond.get(id) ?? null : null;
+    const perRun = fromStatus ?? fromRuns;
+    if (perRun && perRun.length > 0) {
+      for (const r of perRun) {
+        items.push({ key: `${id}|${r.f}`, id, name, startedAt: r.startedAt });
+      }
+    } else {
+      items.push({ key: id, id, name, startedAt: v?.startedAt ?? null });
+    }
+  }
+
+  return items.sort((a, b) => {
+    if (a.startedAt != null && b.startedAt != null && a.startedAt !== b.startedAt) {
+      return a.startedAt - b.startedAt;
+    }
+    if (a.startedAt != null && b.startedAt == null) return -1;
+    if (a.startedAt == null && b.startedAt != null) return 1;
+    const byName = a.name.localeCompare(b.name);
+    return byName !== 0 ? byName : a.key.localeCompare(b.key);
+  });
+}
+
+function formatElapsed(ms: number): string {
+  const s = Math.max(0, ms / 1000);
+  if (s < 10) return `${s.toFixed(1)}s`;
+  if (s < 60) return `${Math.floor(s)}s`;
+  const m = Math.floor(s / 60);
+  const remS = Math.floor(s % 60);
+  if (m < 60) return `${m}m ${String(remS).padStart(2, '0')}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${String(m % 60).padStart(2, '0')}m`;
+}
+
+function shortClockMs(ms: number): string {
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+export interface WaitingPondItem {
+  id: PondId;
+  name: string;
+  kind: 'memory' | 'queued';
+  position: number | null;
+  since: number | null;
+  need: number | null;
+  of: number | null;
+}
+
+/**
+ * Order waiting Ponds for the full queue:
+ * 1. Memory-slot-waiting Ponds first, ordered by queue position (1, 2, ...), then oldest wait time.
+ * 2. Upstream/window-queued Ponds below, ordered by oldest demand freshness first, then name.
+ */
+export function sortWaitingPonds(
+  waitingIds: PondId[],
+  queuedIds: PondId[],
+  pondViews: Record<PondId, NodeView>,
+  pondInfo: Record<PondId, PondInfo>,
+  ponds: Record<PondId, Pond>,
+): WaitingPondItem[] {
+  const memItems: WaitingPondItem[] = waitingIds.map((id): WaitingPondItem => {
+    const m = pondInfo[id]?.memory;
+    return {
+      id,
+      name: ponds[id]?.name ?? id,
+      kind: 'memory',
+      position: m?.position ?? null,
+      since: m?.waitingSince ?? null,
+      need: m?.need ?? null,
+      of: m?.of ?? null,
+    };
+  }).sort((a, b) => {
+    if (a.position != null && b.position != null && a.position !== b.position) return a.position - b.position;
+    if (a.position != null && b.position == null) return -1;
+    if (a.position == null && b.position != null) return 1;
+    if (a.since != null && b.since != null && a.since !== b.since) return a.since - b.since;
+    return a.name.localeCompare(b.name);
+  });
+
+  const queuedItems: WaitingPondItem[] = queuedIds.map((id): WaitingPondItem => ({
+    id,
+    name: ponds[id]?.name ?? id,
+    kind: 'queued',
+    position: null,
+    since: pondViews[id]?.demandF ?? null,
+    need: null,
+    of: null,
+  })).sort((a, b) => {
+    if (a.since != null && b.since != null && a.since !== b.since) return a.since - b.since;
+    if (a.since != null && b.since == null) return -1;
+    if (a.since == null && b.since != null) return 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  return [...memItems, ...queuedItems];
+}
+
+const LINGER_DIM_MS = 1100;
+const LINGER_TOTAL_MS = 1550;
+
+interface LingeringEntry {
+  item: RunningPondItem;
+  outcome: 'done' | 'failed';
+  frozenElapsedMs: number | null;
+  finishedAt: number;
+}
+
+function RunQueueModal({
+  runningIds,
+  waitingIds,
+  queuedIds,
+  mobile,
+  onJump,
+  onClose,
+}: {
+  runningIds: PondId[];
+  waitingIds: PondId[];
+  queuedIds: PondId[];
+  mobile: boolean;
+  onJump: (id: PondId) => void;
+  onClose: () => void;
+}) {
+  const ponds = useLiveStore((s) => s.ponds);
+  const pondViews = useLiveStore((s) => s.pondViews);
+  const pondInfo = useLiveStore((s) => s.pondInfo);
+  const runs = useLiveStore((s) => s.runs);
+  const now = useSmoothNow(true);
+
+  const liveRunning = useMemo(
+    () => sortRunningPonds(runningIds, pondViews, ponds, runs),
+    [runningIds, pondViews, ponds, runs],
+  );
+  const waitingItems = useMemo(
+    () => sortWaitingPonds(waitingIds, queuedIds, pondViews, pondInfo, ponds),
+    [waitingIds, queuedIds, pondViews, pondInfo, ponds],
+  );
+
+  // Track every individual Run by its unique key (`${pondId}|${f}`), latching each key's
+  // initial (startedAt, seq) so a row NEVER reorders while running or fading out.
+  const [trackedRunning, setTrackedRunning] = useState<RunningPondItem[]>(liveRunning);
+  const [lingering, setLingering] = useState<Record<string, LingeringEntry>>({});
+  const [orderLatch, setOrderLatch] = useState<Record<string, { startedAt: number | null; seq: number }>>(() => {
+    const init: Record<string, { startedAt: number | null; seq: number }> = {};
+    liveRunning.forEach((item, idx) => { init[item.key] = { startedAt: item.startedAt, seq: idx }; });
+    return init;
+  });
+  const [nextSeq, setNextSeq] = useState(liveRunning.length);
+
+  const liveKeySig = liveRunning.map((x) => x.key).join('|');
+  const trackedKeySig = trackedRunning.map((x) => x.key).join('|');
+  if (liveKeySig !== trackedKeySig) {
+    const liveKeys = new Set(liveRunning.map((x) => x.key));
+    const exited = trackedRunning.filter((item) => !liveKeys.has(item.key));
+    let nextLinger = lingering;
+    let lingerChanged = false;
+    let nextLatch = orderLatch;
+    let latchChanged = false;
+    let seq = nextSeq;
+
+    for (const item of liveRunning) {
+      if (!(item.key in nextLatch)) {
+        if (!latchChanged) { nextLatch = { ...nextLatch }; latchChanged = true; }
+        nextLatch[item.key] = { startedAt: item.startedAt, seq: seq++ };
+      }
+      if (item.key in nextLinger) {
+        if (!lingerChanged) { nextLinger = { ...nextLinger }; lingerChanged = true; }
+        delete nextLinger[item.key];
+      }
+    }
+    if (exited.length > 0) {
+      const tsNow = Date.now();
+      if (!lingerChanged) { nextLinger = { ...nextLinger }; lingerChanged = true; }
+      for (const item of exited) {
+        const st = pondViews[item.id]?.status;
+        const latchedStart = nextLatch[item.key]?.startedAt ?? item.startedAt;
+        nextLinger[item.key] = {
+          item: { ...item, startedAt: latchedStart },
+          outcome: st === 'failed' || st === 'killed' ? 'failed' : 'done',
+          frozenElapsedMs: latchedStart != null ? Math.max(0, tsNow - latchedStart) : null,
+          finishedAt: tsNow,
+        };
+      }
+    }
+    setTrackedRunning(liveRunning);
+    if (lingerChanged) setLingering(nextLinger);
+    if (latchChanged) {
+      setOrderLatch(nextLatch);
+      setNextSeq(seq);
+    }
+  }
+
+  // Prune expired lingering rows (and their latches) once fade-out completes.
+  const hasExpired = Object.values(lingering).some((e) => now - e.finishedAt >= LINGER_TOTAL_MS);
+  if (hasExpired) {
+    const liveKeys = new Set(liveRunning.map((x) => x.key));
+    const pruned: Record<string, LingeringEntry> = {};
+    for (const [k, entry] of Object.entries(lingering)) {
+      if (now - entry.finishedAt < LINGER_TOTAL_MS) pruned[k] = entry;
+    }
+    const prunedLatch: Record<string, { startedAt: number | null; seq: number }> = {};
+    for (const [k, val] of Object.entries(orderLatch)) {
+      if (liveKeys.has(k) || k in pruned) prunedLatch[k] = val;
+    }
+    setLingering(pruned);
+    setOrderLatch(prunedLatch);
+  }
+
+  // Merge live running + active lingering rows using their immutable latched (startedAt, seq).
+  const displayRunning = useMemo(() => {
+    const liveKeys = new Set(liveRunning.map((x) => x.key));
+    const combined: { item: RunningPondItem; linger: LingeringEntry | null; sortStart: number | null; seq: number }[] = [
+      ...liveRunning.map((item) => {
+        const l = orderLatch[item.key];
+        const startedAt = l?.startedAt ?? item.startedAt;
+        return { item: { ...item, startedAt }, linger: null, sortStart: startedAt, seq: l?.seq ?? Number.MAX_SAFE_INTEGER };
+      }),
+      ...Object.values(lingering)
+        .filter((e) => !liveKeys.has(e.item.key) && now - e.finishedAt < LINGER_TOTAL_MS)
+        .map((e) => {
+          const l = orderLatch[e.item.key];
+          const startedAt = l?.startedAt ?? e.item.startedAt;
+          return { item: e.item, linger: e, sortStart: startedAt, seq: l?.seq ?? Number.MAX_SAFE_INTEGER };
+        }),
+    ];
+    combined.sort((a, b) => {
+      if (a.sortStart != null && b.sortStart != null && a.sortStart !== b.sortStart) {
+        return a.sortStart - b.sortStart;
+      }
+      if (a.sortStart != null && b.sortStart == null) return -1;
+      if (a.sortStart == null && b.sortStart != null) return 1;
+      if (a.seq !== b.seq) return a.seq - b.seq;
+      return a.item.name.localeCompare(b.item.name);
+    });
+    return combined;
+  }, [liveRunning, lingering, orderLatch, now]);
+
+  const sectionHdr: React.CSSProperties = {
+    fontSize: 10,
+    fontWeight: 600,
+    letterSpacing: '0.07em',
+    textTransform: 'uppercase',
+    color: '#64748b',
+    padding: '8px 10px 4px',
+  };
+
+  return createPortal(
+    <div
+      onClick={onClose}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 1400,
+        background: 'rgba(7, 9, 12, 0.72)',
+        backdropFilter: 'blur(4px)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 14,
+        boxSizing: 'border-box',
+        fontFamily: SANS,
+      }}
+    >
+      <div
+        role="dialog"
+        aria-label="Running and Waiting Queue"
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          width: 'min(440px, 100%)',
+          height: 'min(460px, 72dvh)',
+          display: 'flex',
+          flexDirection: 'column',
+          background: '#0f131b',
+          border: '1px solid rgba(203, 213, 225, 0.18)',
+          borderRadius: 11,
+          overflow: 'hidden',
+          boxShadow: '0 24px 64px rgba(0, 0, 0, 0.75)',
+        }}
+      >
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          padding: '11px 14px',
+          background: '#141a24',
+          borderBottom: '1px solid rgba(203, 213, 225, 0.1)',
+          flexShrink: 0,
+        }}>
+          <span
+            className={liveRunning.length > 0 ? 'ds-pulse-dot' : undefined}
+            style={{
+              width: 7,
+              height: 7,
+              borderRadius: '50%',
+              background: liveRunning.length > 0 ? THEME_BRAND : waitingItems.length > 0 ? THEME_AMBER : '#475569',
+              flexShrink: 0,
+            }}
+          />
+          <span style={{ fontSize: 13, fontWeight: 600, color: '#f8fafc' }}>
+            Queue
+          </span>
+          <span style={{ fontFamily: MONO, fontSize: 11, color: '#94a3b8' }}>
+            {liveRunning.length} running{waitingItems.length > 0 ? ` · ${waitingItems.length} waiting` : ''}
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            title="Close (Esc)"
+            style={{
+              marginLeft: 'auto',
+              background: 'transparent',
+              border: '1px solid rgba(203, 213, 225, 0.16)',
+              borderRadius: 5,
+              color: '#94a3b8',
+              fontSize: 12,
+              lineHeight: 1,
+              padding: '4px 8px',
+              cursor: 'pointer',
+              fontFamily: SANS,
+            }}
+          >
+            ✕
+          </button>
+        </div>
+
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '4px 6px 10px' }}>
+          {displayRunning.length === 0 && waitingItems.length === 0 ? (
+            <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12.5, color: '#64748b' }}>
+              No Ponds running or waiting.
+            </div>
+          ) : (
+            <>
+              {displayRunning.length > 0 && (
+                <div>
+                  <div style={sectionHdr}>Running ({liveRunning.length})</div>
+                  {displayRunning.map(({ item, linger }) => {
+                    const info = pondInfo[item.id];
+                    const mem = info?.memory;
+                    const elapsed = linger
+                      ? (linger.frozenElapsedMs != null ? formatElapsed(linger.frozenElapsedMs) : null)
+                      : (item.startedAt != null ? formatElapsed(now - item.startedAt) : null);
+                    const dotColor = linger
+                      ? (linger.outcome === 'failed' ? THEME_DANGER : THEME_SUCCESS)
+                      : THEME_BRAND;
+                    const fading = linger != null && now - linger.finishedAt >= LINGER_DIM_MS;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        className="ds-link-row"
+                        onClick={() => onJump(item.id)}
+                        style={{
+                          width: '100%',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 10,
+                          padding: fading ? '0 10px' : mobile ? '10px 10px' : '8px 10px',
+                          maxHeight: fading ? 0 : 72,
+                          overflow: 'hidden',
+                          borderRadius: 7,
+                          border: 'none',
+                          background: 'transparent',
+                          color: '#e2e8f0',
+                          cursor: 'pointer',
+                          fontFamily: SANS,
+                          textAlign: 'left',
+                          opacity: fading ? 0 : linger ? 0.45 : 1,
+                          transition: 'opacity 360ms ease, max-height 360ms ease, padding 360ms ease, background 150ms ease',
+                        }}
+                      >
+                        <div style={{ minWidth: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span
+                            className={!linger ? 'ds-pulse-dot' : undefined}
+                            style={{ width: 6, height: 6, borderRadius: '50%', background: dotColor, flexShrink: 0 }}
+                          />
+                          <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                            <span style={{ fontSize: mobile ? 14 : 12.5, fontWeight: 600, color: '#f8fafc', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {item.name}
+                            </span>
+                            <span style={{ fontFamily: MONO, fontSize: 10.5, color: linger ? (linger.outcome === 'failed' ? '#f87171' : '#4ade80') : '#64748b' }}>
+                              {linger
+                                ? (linger.outcome === 'failed' ? 'failed' : 'completed')
+                                : item.startedAt != null
+                                  ? `started ${shortClockMs(item.startedAt)}`
+                                  : 'running'}
+                              {!linger && mem && mem.slots > 0 && mem.of > 0 ? ` · ${formatSlots(mem.slots)}/${mem.of} held` : ''}
+                            </span>
+                          </div>
+                        </div>
+                        {elapsed && (
+                          <span style={{
+                            fontFamily: MONO,
+                            fontVariantNumeric: 'tabular-nums',
+                            fontSize: 11.5,
+                            fontWeight: 600,
+                            color: linger ? '#64748b' : '#67e8f9',
+                            flexShrink: 0,
+                          }}>
+                            {elapsed}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {waitingItems.length > 0 && (
+                <div style={{ marginTop: displayRunning.length > 0 ? 6 : 0 }}>
+                  {displayRunning.length > 0 && (
+                    <div style={{ height: 1, background: 'rgba(203, 213, 225, 0.08)', margin: '4px 10px 2px' }} />
+                  )}
+                  <div style={sectionHdr}>Waiting ({waitingItems.length})</div>
+                  {waitingItems.map((w) => {
+                    const waitElapsed = w.kind === 'memory' && w.since != null ? formatElapsed(now - w.since) : null;
+                    const dotColor = w.kind === 'memory' ? THEME_AMBER : THEME_DEMAND;
+                    return (
+                      <button
+                        key={`wait:${w.id}`}
+                        type="button"
+                        className="ds-link-row"
+                        onClick={() => onJump(w.id)}
+                        style={{
+                          width: '100%',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 10,
+                          padding: mobile ? '10px 10px' : '8px 10px',
+                          borderRadius: 7,
+                          border: 'none',
+                          background: 'transparent',
+                          color: '#cbd5e1',
+                          cursor: 'pointer',
+                          fontFamily: SANS,
+                          textAlign: 'left',
+                        }}
+                      >
+                        <div style={{ minWidth: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span style={{ width: 6, height: 6, borderRadius: '50%', background: dotColor, flexShrink: 0 }} />
+                          <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                            <span style={{ fontSize: mobile ? 14 : 12.5, fontWeight: 500, color: '#e2e8f0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {w.name}
+                            </span>
+                            <span style={{ fontFamily: MONO, fontSize: 10.5, color: '#64748b' }}>
+                              {w.kind === 'memory'
+                                ? `${w.position != null ? `#${w.position} · ` : ''}memory${w.need != null && w.of ? ` (${formatSlots(w.need)}/${w.of} ${slotsWord(w.need)})` : ''}`
+                                : 'queued · upstream'}
+                            </span>
+                          </div>
+                        </div>
+                        <span style={{
+                          fontFamily: MONO,
+                          fontVariantNumeric: 'tabular-nums',
+                          fontSize: 11,
+                          color: w.kind === 'memory' ? THEME_AMBER : '#818cf8',
+                          flexShrink: 0,
+                        }}>
+                          {waitElapsed ?? (w.kind === 'memory' ? 'waiting' : 'queued')}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 export function CanvasToolbar({ mobile = false }: { mobile?: boolean }) {
   const ponds = useLiveStore((s) => s.ponds);
   const ripples = useLiveStore((s) => s.ripples);
@@ -44,23 +553,28 @@ export function CanvasToolbar({ mobile = false }: { mobile?: boolean }) {
     [pipelines, selectedPipelineId],
   );
 
-  // Status summary chips (only shown when non-zero; clicking cycles through matching Ponds)
+  // Status summary chips (only shown when non-zero)
   const statusBuckets = useMemo(() => {
     const failed: PondId[] = [];
     const running: PondId[] = [];
+    const waiting: PondId[] = [];
+    const queued: PondId[] = [];
     const blocked: PondId[] = [];
     const scopeIds = activePipeline ? activePipeline.pondIds : Object.keys(ponds);
     for (const id of scopeIds) {
       const st = pondViews[id]?.status;
       if (st === 'failed' || st === 'killed') failed.push(id);
       else if (st === 'running') running.push(id);
+      else if (st === 'waiting') waiting.push(id);
+      else if (st === 'queued') queued.push(id);
       else if (st === 'blocked') blocked.push(id);
     }
-    return { failed, running, blocked };
+    return { failed, running, waiting, queued, blocked };
   }, [ponds, pondViews, activePipeline]);
 
   const [pipeOpen, setPipeOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [runningOpen, setRunningOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const [cycleIdx, setCycleIdx] = useState<Record<string, number>>({});
@@ -75,16 +589,19 @@ export function CanvasToolbar({ mobile = false }: { mobile?: boolean }) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPipeOpen(false);
+        setRunningOpen(false);
         setSearchOpen(true);
         setTimeout(() => inputRef.current?.focus(), 0);
       } else if (e.key === '/' && !inInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         setPipeOpen(false);
+        setRunningOpen(false);
         setSearchOpen(true);
         setTimeout(() => inputRef.current?.focus(), 0);
       } else if (e.key === 'Escape') {
         setPipeOpen(false);
         setSearchOpen(false);
+        setRunningOpen(false);
         setQuery('');
       }
     };
@@ -542,21 +1059,52 @@ export function CanvasToolbar({ mobile = false }: { mobile?: boolean }) {
           <span>{statusBuckets.failed.length} failed</span>
         </button>
       )}
-      {statusBuckets.running.length > 0 && (
-        <button
-          type="button"
-          title="Jump to running Pond"
-          onClick={() => cycleStatus('running', statusBuckets.running)}
-          style={{
-            ...pillStyle,
-            color: '#67e8f9',
-            borderColor: 'rgba(6, 196, 230, 0.4)',
-            background: 'rgba(6, 196, 230, 0.1)',
+      {(statusBuckets.running.length > 0 || statusBuckets.waiting.length > 0 || statusBuckets.queued.length > 0) && (() => {
+        const runN = statusBuckets.running.reduce((sum, id) => {
+          const ar = pondViews[id]?.activeRuns;
+          return sum + (ar && ar.length > 0 ? ar.length : 1);
+        }, 0);
+        const waitN = statusBuckets.waiting.length + statusBuckets.queued.length;
+        const accent = runN > 0 ? THEME_BRAND : statusBuckets.waiting.length > 0 ? THEME_AMBER : THEME_DEMAND;
+        const textColor = runN > 0 ? '#67e8f9' : statusBuckets.waiting.length > 0 ? '#fcd34d' : '#a5b4fc';
+        const label = runN > 0
+          ? `${runN} running${waitN > 0 ? ` · ${waitN} waiting` : ''}`
+          : statusBuckets.waiting.length > 0
+            ? `${waitN} waiting`
+            : `${statusBuckets.queued.length} queued`;
+        return (
+          <button
+            type="button"
+            title="View running and waiting Ponds"
+            onClick={() => {
+              setPipeOpen(false);
+              setSearchOpen(false);
+              setRunningOpen(true);
+            }}
+            style={{
+              ...pillStyle,
+              color: textColor,
+              borderColor: `${accent}66`,
+              background: `${accent}1a`,
+            }}
+          >
+            <span className={runN > 0 ? 'ds-pulse-dot' : undefined} style={{ width: 6, height: 6, borderRadius: '50%', background: accent }} />
+            <span>{label}</span>
+          </button>
+        );
+      })()}
+      {runningOpen && typeof document !== 'undefined' && (
+        <RunQueueModal
+          runningIds={statusBuckets.running}
+          waitingIds={statusBuckets.waiting}
+          queuedIds={statusBuckets.queued}
+          mobile={mobile}
+          onJump={(id) => {
+            setRunningOpen(false);
+            jumpToPond(id);
           }}
-        >
-          <span className="ds-pulse-dot" style={{ width: 6, height: 6, borderRadius: '50%', background: THEME_BRAND }} />
-          <span>{statusBuckets.running.length} running</span>
-        </button>
+          onClose={() => setRunningOpen(false)}
+        />
       )}
       {statusBuckets.blocked.length > 0 && (
         <button

@@ -64,9 +64,16 @@ const isoToMs = (iso: string | null): number => parseTs(iso);
 const isoToMsOrNull = (iso: string | null): number | null => (iso ? parseTs(iso) : null);
 
 function nodeView(n: RawPond | RawRipple, dMs: number): NodeView {
+  const activeRuns = 'active_runs' in n && Array.isArray(n.active_runs)
+    ? n.active_runs
+        .map((r) => ({ f: r.f, startedAt: parseTs(r.started_at) }))
+        .filter((r) => r.startedAt > 0)
+    : undefined;
   return {
     status: n.status,
     startF: isoToMs(n.start_f),
+    startedAt: 'started_at' in n ? isoToMsOrNull(n.started_at ?? null) : null,
+    activeRuns,
     endF: isoToMs(n.end_f),
     demandF: isoToMsOrNull(n.demand_f),
     runsStarted: n.gen,
@@ -294,6 +301,7 @@ function transformStatus(
         of: p.memory.of,
         need: p.memory.need,
         position: p.memory.position,
+        waitingSince: isoToMsOrNull(p.memory.waiting_since ?? null),
         declaredBytes: p.memory.declared_bytes ?? null,
         overrideBytes: p.memory.override_bytes ?? null,
         effectiveBytes: p.memory.effective_bytes ?? null,
