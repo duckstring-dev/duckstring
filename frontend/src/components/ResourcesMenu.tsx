@@ -50,23 +50,23 @@ export function ResourcesMenu({ onClose }: { onClose: () => void }) {
   const [err, setErr] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
-  const load = async (seedInputs = false) => {
-    try {
-      const res = await fetchCatchmentResources();
-      setData(res);
-      if (seedInputs) {
-        setSlotsInput(String(res.run_slots));
-        setBudgetInput(formatBytesInput(res.memory_budget_bytes));
-      }
-      setErr(null);
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Failed to load resources');
-    }
-  };
-
   useEffect(() => {
-    void load(true);
-    const id = window.setInterval(() => void load(false), 5000);
+    let seeded = false;
+    const load = () =>
+      fetchCatchmentResources().then(
+        (res) => {
+          setData(res);
+          if (!seeded) {
+            seeded = true;
+            setSlotsInput(String(res.run_slots));
+            setBudgetInput(formatBytesInput(res.memory_budget_bytes));
+          }
+          setErr(null);
+        },
+        (e) => setErr(e instanceof Error ? e.message : 'Failed to load resources'),
+      );
+    void load();
+    const id = window.setInterval(() => void load(), 5000);
     return () => window.clearInterval(id);
   }, []);
 

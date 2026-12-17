@@ -215,41 +215,32 @@ function RunQueueModal({
   if (liveKeySig !== trackedKeySig) {
     const liveKeys = new Set(liveRunning.map((x) => x.key));
     const exited = trackedRunning.filter((item) => !liveKeys.has(item.key));
-    let nextLinger = lingering;
-    let lingerChanged = false;
-    let nextLatch = orderLatch;
-    let latchChanged = false;
-    let seq = nextSeq;
+    const added = liveRunning.filter((item) => !(item.key in orderLatch));
+    const relit = liveRunning.some((item) => item.key in lingering);
 
-    for (const item of liveRunning) {
-      if (!(item.key in nextLatch)) {
-        if (!latchChanged) { nextLatch = { ...nextLatch }; latchChanged = true; }
-        nextLatch[item.key] = { startedAt: item.startedAt, seq: seq++ };
-      }
-      if (item.key in nextLinger) {
-        if (!lingerChanged) { nextLinger = { ...nextLinger }; lingerChanged = true; }
-        delete nextLinger[item.key];
-      }
-    }
-    if (exited.length > 0) {
-      const tsNow = Date.now();
-      if (!lingerChanged) { nextLinger = { ...nextLinger }; lingerChanged = true; }
-      for (const item of exited) {
-        const st = pondViews[item.id]?.status;
-        const latchedStart = nextLatch[item.key]?.startedAt ?? item.startedAt;
-        nextLinger[item.key] = {
-          item: { ...item, startedAt: latchedStart },
-          outcome: st === 'failed' || st === 'killed' ? 'failed' : 'done',
-          frozenElapsedMs: latchedStart != null ? Math.max(0, tsNow - latchedStart) : null,
-          finishedAt: tsNow,
-        };
-      }
-    }
     setTrackedRunning(liveRunning);
-    if (lingerChanged) setLingering(nextLinger);
-    if (latchChanged) {
-      setOrderLatch(nextLatch);
-      setNextSeq(seq);
+    if (relit || exited.length > 0) {
+      // `now` is the 100ms stopwatch clock, close enough for a frozen elapsed time.
+      setLingering(Object.fromEntries([
+        ...Object.entries(lingering).filter(([k]) => !liveKeys.has(k)),
+        ...exited.map((item): [string, LingeringEntry] => {
+          const st = pondViews[item.id]?.status;
+          const latchedStart = orderLatch[item.key]?.startedAt ?? item.startedAt;
+          return [item.key, {
+            item: { ...item, startedAt: latchedStart },
+            outcome: st === 'failed' || st === 'killed' ? 'failed' : 'done',
+            frozenElapsedMs: latchedStart != null ? Math.max(0, now - latchedStart) : null,
+            finishedAt: now,
+          }];
+        }),
+      ]));
+    }
+    if (added.length > 0) {
+      setOrderLatch({
+        ...orderLatch,
+        ...Object.fromEntries(added.map((item, i) => [item.key, { startedAt: item.startedAt, seq: nextSeq + i }])),
+      });
+      setNextSeq(nextSeq + added.length);
     }
   }
 

@@ -4,7 +4,6 @@ import {
   computeLineageHighlight,
   computePipelines,
   routeDagEdges,
-  type EdgeRoute,
 } from './pipelines';
 import { computeLayout } from './layout';
 import type { Pond } from './types';

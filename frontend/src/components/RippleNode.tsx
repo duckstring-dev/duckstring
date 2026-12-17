@@ -2,7 +2,7 @@
 
 import { memo } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { useLiveStore, stateColor, STATE_COLORS, THEME_BRAND } from '@/lib/store';
+import { useLiveStore, stateColor, THEME_BRAND } from '@/lib/store';
 import type { PcbPin } from '@/lib/pcb';
 import { FreshnessAge } from '@/lib/clock';
 import { useCanvasContext } from './CanvasContext';

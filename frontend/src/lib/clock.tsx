@@ -88,7 +88,8 @@ export function useSmoothNow(active = true): number {
  * older timestamps drop to a 15s tick so 100 idle Ponds do virtually zero work.
  */
 export function FreshnessAge({ ts, prefix = '', suffix = '' }: { ts: number; prefix?: string; suffix?: string }) {
-  const needsFast = ts > 0 && Date.now() - ts < 65_000;
+  // The shared clock's last reading: if it is stale the age reads young, so this only ever errs towards ticking fast.
+  const needsFast = ts > 0 && getSnapshot() - ts < 65_000;
   const now = useNow(needsFast);
   const text = formatAge(ts, now);
   if (!ts) return <>{text}</>;
