@@ -73,7 +73,7 @@ There are two models.
 
 The **Duck channel** (`/api/duck/*`, `auth.duck`) uses a separate internal token from `auth.ensure_duck_token`. It is persisted in `catchment_meta` so a Duck that outlives a Catchment restart can still authenticate, and it's passed as `--token=<value>` (joined, so a leading `-` isn't parsed as a flag). Rotating user keys therefore never disturbs running Ducks, and no subprocess carries a full key.
 
-The web UI prompts for a key on 401 and keeps it in localStorage. `_http.get/post` take `auth=cfg` (the registration dict). `config.toml` is chmod 0600.
+The web UI prompts for a key on 401 and signs in with it (`routes/session.py`, 2026-12-17, plans/nests-and-agents in duckstring-cloud: before, the key sat in localStorage, readable by any App's script on the shared origin): `POST /api/session` sets httponly `duckstring_session` (no `Path`, so the browser scopes it to the API's directory wherever the Catchment is mounted; SameSite strict) and the App gate's `duckstring_key` (`/apps/`); `DELETE` clears both; both need `x-duckstring-ui: 1`. `get_principal` uses the session cookie only with that header and a Referer not under `/apps/` (`auth.ui_request`): a deterrent, not a boundary (the author's call: an App's script can still act as the signed-in user; separate origins are the host's). `/api/status` `signed_in` → Options' Sign out. A `#key=` deep link or a key an older UI left in localStorage becomes a session before the first request (`api.ts` `adoptKey`; every request goes through `apiFetch`, which waits for it). The proxy strips both cookies. `_http.get/post` take `auth=cfg` (the registration dict). `config.toml` is chmod 0600.
 
 ### Hosting
 

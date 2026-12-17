@@ -79,6 +79,8 @@ export function TopBar() {
   const error = useLiveStore((s) => s.error);
   const catchment = useLiveStore((s) => s.catchment);
   const accessLevel = useLiveStore((s) => s.accessLevel);
+  const signedIn = useLiveStore((s) => s.signedIn);
+  const signOut = useLiveStore((s) => s.signOut);
   const collapsedPonds = useLiveStore((s) => s.collapsedPonds);
   const setAllCollapsed = useLiveStore((s) => s.setAllCollapsed);
   const enterSelector = useLiveStore((s) => s.enterSelector);
@@ -219,6 +221,11 @@ export function TopBar() {
           {isFull && (
             <button style={{ ...menuItem, color: '#d4d4d8' }} onClick={() => { enterSelector(); close(); }}>
               <span>Pond Actions…</span>
+            </button>
+          )}
+          {signedIn && (
+            <button style={{ ...menuItem, color: '#d4d4d8' }} onClick={() => { close(); void signOut(); }}>
+              <span>Sign out</span>
             </button>
           )}
 

@@ -59,7 +59,8 @@ async def status(
     **long-polls**: holds until the engine state moves past that version (or a heartbeat timeout), so
     the UI updates the instant anything changes instead of on a fixed timer. The payload's ``version``
     is the token to pass back as ``since``. ``access_level`` is the caller's level — the UI gates its
-    controls on it (so a read/demand key sees no dead buttons)."""
+    controls on it (so a read/demand key sees no dead buttons). ``signed_in``: the request used the UI's
+    session cookie."""
     driver = _driver(request)
     if since is not None:
         for _ in range(int(_STATUS_WAIT_TIMEOUT / _STATUS_WAIT_TICK)):
@@ -70,6 +71,7 @@ async def status(
     # requests (the draw long-polls, cross-Catchment view recursion) aren't blocked behind it.
     payload = await run_in_threadpool(driver.status)
     payload["access_level"] = auth.LEVEL_TO_NAME[principal.level]
+    payload["signed_in"] = auth.by_session(request)  # the UI's session: it offers Sign out
     # NOTE: the cloud gate (data root + creds + provider readiness + credential validity) is deliberately
     # NOT on this ~1 s poll — it changes rarely and its checks (secret store, env, the STS refresh) don't
     # belong in the engine-state hot path. The UI polls it slowly via GET /api/catchment/settings.

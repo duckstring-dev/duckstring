@@ -82,7 +82,7 @@ catchment.example.com {
 }
 ```
 
-The web UI is served at the same address.
+The web UI is served at the same address. It asks for a key once, and the browser keeps it in a cookie that no page's script can read; Sign out in the Options menu removes it.
 
 ## Connect from your machine
 

@@ -35,7 +35,8 @@ import {
   controlSpout,
   addSpout as apiAddSpout,
   removeSpout as apiRemoveSpout,
-  setApiKey,
+  signIn,
+  signOut as apiSignOut,
   UnauthorizedError,
   type AccessLevel,
   type CloudGate,
@@ -243,6 +244,7 @@ function reuseRecord<T>(prev: Record<string, T>, next: Record<string, T>): Recor
 interface StatusSlice {
   catchment: { id: string | null; name: string | null } | null;
   accessLevel: AccessLevel;
+  signedIn: boolean; // signed in with this browser's session cookie (Options offers Sign out)
   cloud: CloudGate | null; // the cloud-enable gate (remote data root + AWS creds); null until first /status
   ponds: Record<PondId, Pond>;
   ripples: Record<RippleId, Ripple>;
@@ -363,6 +365,7 @@ function transformStatus(
     // Default to 'full' when absent — keeps an open/unauthed Catchment (and any transitional backend)
     // showing every control, matching pre-ladder behaviour.
     accessLevel: payload.access_level ?? 'full',
+    signedIn: payload.signed_in ?? false,
     // Structural sharing: unchanged items reuse prior object references so large DAGs only re-render what moved.
     ponds: prev ? reuseRecord(prev.ponds, ponds) : ponds,
     ripples: prev ? reuseRecord(prev.ripples, ripples) : ripples,
@@ -433,6 +436,7 @@ export interface LiveState extends StatusSlice {
   refreshRuns(autoSelectFailed?: boolean): Promise<void>;
   refreshCloud(): Promise<void>;  // the cloud gate on its own slow poll (off the ~1 s status loop)
   submitApiKey(key: string): Promise<void>;
+  signOut(): Promise<void>;
   refreshWindows(pond: PondId): Promise<void>;
   refreshRunDetail(): Promise<void>;
   setRunFilter(key: keyof RunFilters, value: boolean): void;
@@ -533,6 +537,7 @@ function closure(seeds: PondId[], adj: Record<string, string[]>): Set<string> {
 export const useLiveStore = create<LiveState>((set, get) => ({
   catchment: null,
   accessLevel: 'full', // until the first /api/status; open Catchments stay 'full'
+  signedIn: false,
   cloud: null,
   ponds: {},
   ripples: {},
@@ -707,8 +712,22 @@ export const useLiveStore = create<LiveState>((set, get) => ({
   },
 
   async submitApiKey(key: string) {
-    setApiKey(key.trim() || null);
-    await get().refresh(); // a wrong key just re-raises 401 → the prompt stays up
+    if (!key.trim()) return;
+    try {
+      if (!(await signIn(key.trim()))) return; // refused: the prompt stays up
+    } catch (e) {
+      set({ error: e instanceof Error ? e.message : String(e) });
+      return;
+    }
+    await get().refresh();
+  },
+
+  async signOut() {
+    try {
+      await apiSignOut();
+    } finally {
+      set({ connected: false, needsKey: true, signedIn: false });
+    }
   },
 
   async refreshRunDetail() {

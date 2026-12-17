@@ -14,10 +14,13 @@ function apiBase(): string {
 }
 
 // ─── API key (for a Catchment started with --key) ────────────────────────────
-// Kept in localStorage; attached as a Bearer header on every request. A 401 raises
+// The key is handed to the Catchment once (POST /api/session), which keeps it in httponly cookies: one for the API,
+// one for its Apps' gate. No script on this origin can read it (Apps share the origin), so it is never in
+// localStorage. Every request carries UI_HEADER, without which the Catchment ignores the cookie. A 401 raises
 // UnauthorizedError so the store can surface the key prompt.
 
-const KEY_STORAGE = 'duckstring.apiKey';
+const UI_HEADER = 'x-duckstring-ui';
+const LEGACY_KEY_STORAGE = 'duckstring.apiKey'; // where earlier versions kept the key, moved into a session once
 
 export class UnauthorizedError extends Error {
   constructor() {
@@ -26,41 +29,66 @@ export class UnauthorizedError extends Error {
   }
 }
 
-export function getApiKey(): string | null {
-  try {
-    return window.localStorage.getItem(KEY_STORAGE);
-  } catch {
-    return null;
-  }
+// Sign this browser in with a key. False when the Catchment refuses it.
+export async function signIn(key: string): Promise<boolean> {
+  const res = await fetch(`${apiBase()}/session`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', [UI_HEADER]: '1' },
+    body: JSON.stringify({ key }),
+  });
+  if (res.status === 401) return false;
+  if (!res.ok) throw new Error(`sign in failed (${res.status})`);
+  return true;
 }
 
-export function setApiKey(key: string | null): void {
-  try {
-    if (key) window.localStorage.setItem(KEY_STORAGE, key);
-    else window.localStorage.removeItem(KEY_STORAGE);
-  } catch {
-    /* storage unavailable — the key just won't persist */
-  }
+export async function signOut(): Promise<void> {
+  await fetch(`${apiBase()}/session`, { method: 'DELETE', headers: { [UI_HEADER]: '1' } });
 }
 
-// Key handoff: a console can deep-link the UI as {url}/#key={apiKey} — the key is moved into
-// localStorage on load and stripped from the URL (history.replaceState, so it never lands in the
-// address bar, browser history, or a copy-paste). Runs once at module init, before the first fetch.
-function adoptHashKey(): void {
+// A key this page was handed before its first request: a console's deep link {url}/#key={apiKey} (stripped from
+// the URL at once with history.replaceState, so it never lands in the address bar, history or a copy-paste), or one
+// an earlier version left in localStorage. Requests wait for it to become a session.
+async function adoptKey(): Promise<void> {
+  let key: string | null = null;
+  let legacy = false;
   try {
     const m = window.location.hash.match(/^#key=([^&]+)/);
-    if (!m) return;
-    setApiKey(decodeURIComponent(m[1]));
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    if (m) {
+      key = decodeURIComponent(m[1]);
+      stripHashKey();
+    } else {
+      key = window.localStorage.getItem(LEGACY_KEY_STORAGE);
+      legacy = key !== null;
+    }
   } catch {
-    /* no window (SSR/export prerender) or storage unavailable — the hash is simply ignored */
+    return; // storage unavailable
+  }
+  if (!key) return;
+  try {
+    await signIn(key);
+    if (legacy) window.localStorage.removeItem(LEGACY_KEY_STORAGE); // moved, or refused: either way it goes
+  } catch {
+    /* unreachable: a legacy key stays for the next load; a handed one is lost and the prompt asks */
   }
 }
-if (typeof window !== 'undefined') adoptHashKey();
+
+// Take a handed key out of the address bar. Called at once and again from the App's first effect: the router
+// restores the address it started with as it hydrates.
+export function stripHashKey(): void {
+  if (/^#key=/.test(window.location.hash)) {
+    window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+  }
+}
+const adopting: Promise<void> = typeof window === 'undefined' ? Promise.resolve() : adoptKey();
+
+// Every request to the API goes through here: after any key handoff, with the UI's header.
+async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  await adopting;
+  return fetch(input, init);
+}
 
 function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  const key = getApiKey();
-  return key ? { ...extra, authorization: `Bearer ${key}` } : extra;
+  return { ...extra, [UI_HEADER]: '1' };
 }
 
 // ─── Raw payload shapes (snake_case, as the backend emits) ───────────────────
@@ -257,6 +285,7 @@ export interface StatusPayload {
   catchment: { id: string | null; name: string | null } | null; // this Catchment's stable identity
   version: number; // change token for the /api/status long-poll (pass back as ?since=)
   access_level: AccessLevel; // the caller's level (always 'full' when the Catchment is open/unauthed)
+  signed_in?: boolean; // signed in with this browser's session (so it can sign out)
   cloud?: CloudGate; // the cloud-enable gate + reasons (remote data root + AWS creds)
   ponds: RawPond[];
   edges: [string, string][]; // [sourceId, sinkId] — pond keys ("name@major")
@@ -317,14 +346,14 @@ export interface RawWindow {
 // ─── Requests ────────────────────────────────────────────────────────────────
 
 async function getJSON<T>(path: string): Promise<T> {
-  const res = await fetch(`${apiBase()}${path}`, { cache: 'no-store', headers: authHeaders() });
+  const res = await apiFetch(`${apiBase()}${path}`, { cache: 'no-store', headers: authHeaders() });
   if (res.status === 401) throw new UnauthorizedError();
   if (!res.ok) throw new Error(`GET ${path} → ${res.status}`);
   return res.json() as Promise<T>;
 }
 
 async function postJSON(path: string, body: unknown = {}): Promise<void> {
-  const res = await fetch(`${apiBase()}${path}`, {
+  const res = await apiFetch(`${apiBase()}${path}`, {
     method: 'POST',
     headers: authHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify(body),
@@ -428,7 +457,7 @@ export async function fetchAppLog(
   if (q.tail !== undefined) params.set('tail', String(q.tail));
   const qs = params.toString();
   const path = pondPath(pond, `app/logs${qs ? `?${qs}` : ''}`);
-  const res = await fetch(`${apiBase()}${path}`, { cache: 'no-store', headers: authHeaders() });
+  const res = await apiFetch(`${apiBase()}${path}`, { cache: 'no-store', headers: authHeaders() });
   if (res.status === 401) throw new UnauthorizedError();
   if (!res.ok) throw new Error(`GET ${path} → ${res.status}`);
   return {
@@ -445,30 +474,10 @@ export function appUrl(path: string): string {
   return `${apiBase().slice(0, -'api'.length)}${path.replace(/^\//, '')}`;
 }
 
-// Open an App in a new tab. With a key in this browser, sign the tab in with it first (the App's gate takes
-// the key as a cookie, which this page can't set itself), so the App doesn't ask for it again. A form
-// submitted from the click keeps it a user gesture, which a popup blocker allows.
+// Open an App in a new tab. Signing in to the UI signed this browser in to the Catchment's Apps as well (the App gate's
+// cookie), so the App doesn't ask for the key again.
 export function openApp(path: string): void {
-  const key = getApiKey();
-  if (!key) {
-    window.open(appUrl(path), '_blank', 'noopener');
-    return;
-  }
-  const form = document.createElement('form');
-  form.method = 'post';
-  form.action = appUrl('/apps/_signin');
-  form.target = '_blank';
-  form.rel = 'noopener';
-  for (const [name, value] of [['key', key], ['next', path]]) {
-    const input = document.createElement('input');
-    input.type = 'hidden';
-    input.name = name;
-    input.value = value;
-    form.appendChild(input);
-  }
-  document.body.appendChild(form);
-  form.submit();
-  form.remove();
+  window.open(appUrl(path), '_blank', 'noopener');
 }
 
 // Refresh now: ask for the Pond's data at least as fresh as now, or with `freshWithinMs` no older than that (Ponds
@@ -509,7 +518,7 @@ export async function repairPonds(
     const at = id.lastIndexOf('@');
     return { name: at === -1 ? id : id.slice(0, at), major: at === -1 ? null : Number(id.slice(at + 1)) };
   });
-  const res = await fetch(`${apiBase()}/repair`, {
+  const res = await apiFetch(`${apiBase()}/repair`, {
     method: 'POST',
     headers: authHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify({ ponds, downstream }),
@@ -542,7 +551,7 @@ export async function batchPonds(
     const at = id.lastIndexOf('@');
     return { name: at === -1 ? id : id.slice(0, at), major: at === -1 ? null : Number(id.slice(at + 1)) };
   });
-  const res = await fetch(`${apiBase()}/ponds/batch`, {
+  const res = await apiFetch(`${apiBase()}/ponds/batch`, {
     method: 'POST',
     headers: authHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify({ ponds, operations, confirm }),
@@ -554,7 +563,7 @@ export async function batchPonds(
 
 // Reset the whole Catchment to a fresh-deploy state (scrub data + state; keep deploys/config/secrets).
 export async function resetCatchment(clearHistory = false): Promise<{ ponds: number }> {
-  const res = await fetch(`${apiBase()}/catchment/reset`, {
+  const res = await apiFetch(`${apiBase()}/catchment/reset`, {
     method: 'POST',
     headers: authHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify({ clear_history: clearHistory }),
@@ -572,7 +581,7 @@ export async function removePond(pond: string, wipe = false): Promise<{ removed:
   if (major !== undefined) params.set('major', String(major));
   if (wipe) params.set('wipe', 'true');
   const qs = params.toString() ? `?${params}` : '';
-  const res = await fetch(`${apiBase()}/ponds/${encodeURIComponent(name)}${qs}`, {
+  const res = await apiFetch(`${apiBase()}/ponds/${encodeURIComponent(name)}${qs}`, {
     method: 'DELETE',
     headers: authHeaders(),
   });
@@ -721,7 +730,7 @@ export async function putCatchmentResources(body: {
   memory_budget?: number | string | null;
   reset_memory_budget?: boolean;
 }): Promise<CatchmentResources> {
-  const res = await fetch(`${apiBase()}/catchment/resources`, {
+  const res = await apiFetch(`${apiBase()}/catchment/resources`, {
     method: 'PUT',
     headers: authHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify(body),
@@ -756,7 +765,7 @@ export function fetchCloudSettings(): Promise<CloudSettings> {
 // location (the old one is kept as a backup) and needs `confirm` == the catchment name once a root / data
 // already exists. Returns the updated gate, or throws the 422/409 detail (needs confirm / in use / unusable).
 export async function setDataRoot(dataRoot: string, confirm?: string, mode: 'empty' | 'adopt' | 'migrate' = 'empty'): Promise<CloudSettings> {
-  const res = await fetch(`${apiBase()}/catchment/settings`, {
+  const res = await apiFetch(`${apiBase()}/catchment/settings`, {
     method: 'PUT',
     headers: authHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify({ data_root: dataRoot, confirm: confirm ?? null, mode }),
@@ -803,7 +812,7 @@ export function addDuckPool(body: {
 }
 
 export async function removeDuckPool(name: string): Promise<void> {
-  const res = await fetch(`${apiBase()}/catchment/duck-pools/${encodeURIComponent(name)}`, {
+  const res = await apiFetch(`${apiBase()}/catchment/duck-pools/${encodeURIComponent(name)}`, {
     method: 'DELETE',
     headers: authHeaders(),
   });
@@ -848,7 +857,7 @@ export interface CloudVerifyResult {
 // Probe the control-plane AWS creds (and, if given, that the data-root bucket is writable) — a 200 with
 // ok:false on a credential/permission problem, so read the body rather than catching.
 export async function verifyCloud(dataRoot?: string): Promise<CloudVerifyResult> {
-  const res = await fetch(`${apiBase()}/catchment/cloud/verify`, {
+  const res = await apiFetch(`${apiBase()}/catchment/cloud/verify`, {
     method: 'POST',
     headers: authHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify({ data_root: dataRoot ?? null }),
@@ -900,7 +909,7 @@ export function removeSpout(spoutId: string): Promise<void> {
 // Probe a destination's connection/credentials before binding a Spout (the add form's "Test" button).
 // Writes no data. Returns {ok} or {ok: false, error} — a connection problem is data, not an exception.
 export async function testSpout(sourceId: string, destination: string): Promise<{ ok: boolean; error?: string }> {
-  const res = await fetch(`${apiBase()}${pondPath(sourceId, 'spouts/test')}`, {
+  const res = await apiFetch(`${apiBase()}${pondPath(sourceId, 'spouts/test')}`, {
     method: 'POST',
     headers: authHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify({ destination }),
@@ -915,7 +924,7 @@ export async function addSpout(
   sourceId: string,
   body: { destination: string; name?: string | null; table?: string | null; mode?: string },
 ): Promise<{ name: string }> {
-  const res = await fetch(`${apiBase()}${pondPath(sourceId, 'spouts')}`, {
+  const res = await apiFetch(`${apiBase()}${pondPath(sourceId, 'spouts')}`, {
     method: 'POST',
     headers: authHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify(body),
@@ -933,7 +942,7 @@ export interface AddTapBody {
 }
 
 async function postForJSON<T>(path: string, body: unknown, what: string): Promise<T> {
-  const res = await fetch(`${apiBase()}${path}`, {
+  const res = await apiFetch(`${apiBase()}${path}`, {
     method: 'POST',
     headers: authHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify(body),
@@ -975,7 +984,7 @@ export function setSecret(name: string, value: string): Promise<void> {
 }
 
 export async function removeSecret(name: string): Promise<void> {
-  const res = await fetch(`${apiBase()}/secrets/${encodeURIComponent(name)}`, {
+  const res = await apiFetch(`${apiBase()}/secrets/${encodeURIComponent(name)}`, {
     method: 'DELETE',
     headers: authHeaders(),
   });
@@ -1087,7 +1096,7 @@ export function addAlert(body: {
 }
 
 export async function removeAlert(name: string): Promise<void> {
-  const res = await fetch(`${apiBase()}/alerts/${encodeURIComponent(name)}`, {
+  const res = await apiFetch(`${apiBase()}/alerts/${encodeURIComponent(name)}`, {
     method: 'DELETE',
     headers: authHeaders(),
   });
@@ -1098,7 +1107,7 @@ export async function removeAlert(name: string): Promise<void> {
 // Send a test notification (validates connectivity/credentials). A connection problem is 200
 // {ok: false, error} (a sanitised message), not an exception — mirrors testSpout.
 export async function testAlert(name: string): Promise<{ ok: boolean; error?: string }> {
-  const res = await fetch(`${apiBase()}/alerts/${encodeURIComponent(name)}/test`, {
+  const res = await apiFetch(`${apiBase()}/alerts/${encodeURIComponent(name)}/test`, {
     method: 'POST',
     headers: authHeaders({ 'content-type': 'application/json' }),
     body: '{}',
@@ -1150,7 +1159,7 @@ function splitPond(pond: string): { name: string; major: number | undefined } {
 }
 
 async function postData<T>(path: string, body: object, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(`${apiBase()}${path}`, {
+  const res = await apiFetch(`${apiBase()}${path}`, {
     method: 'POST',
     headers: authHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify(body),
@@ -1197,7 +1206,7 @@ export async function downloadObject(pond: string, obj: ObjectInfo): Promise<voi
   const { name, major } = splitPond(pond);
   const qs = major === undefined ? '' : `?major=${major}`;
   const url = `${apiBase()}/ponds/${encodeURIComponent(name)}/objects/${encodeURIComponent(obj.name)}${qs}`;
-  const res = await fetch(url, { headers: authHeaders() });
+  const res = await apiFetch(url, { headers: authHeaders() });
   if (res.status === 401) throw new UnauthorizedError();
   if (!res.ok) throw new Error(`download failed: ${res.status}`);
   const blob = await res.blob();
@@ -1215,7 +1224,7 @@ export async function downloadObject(pond: string, obj: ObjectInfo): Promise<voi
 export async function deleteTable(pond: string, table: string): Promise<void> {
   const { name, major } = splitPond(pond);
   const qs = major === undefined ? '' : `?major=${major}`;
-  const res = await fetch(
+  const res = await apiFetch(
     `${apiBase()}/ponds/${encodeURIComponent(name)}/tables/${encodeURIComponent(table)}${qs}`,
     { method: 'DELETE', headers: authHeaders() },
   );
@@ -1227,7 +1236,7 @@ export async function deleteTable(pond: string, table: string): Promise<void> {
 export async function deleteObject(pond: string, name: string): Promise<void> {
   const { name: pn, major } = splitPond(pond);
   const qs = major === undefined ? '' : `?major=${major}`;
-  const res = await fetch(
+  const res = await apiFetch(
     `${apiBase()}/ponds/${encodeURIComponent(pn)}/objects/${encodeURIComponent(name)}${qs}`,
     { method: 'DELETE', headers: authHeaders() },
   );
@@ -1347,7 +1356,7 @@ export async function fetchMedia(name: string, major: number): Promise<MediaFile
 
 // Fetched with auth then handed to the browser as a blob (a plain link wouldn't carry the auth header).
 export async function downloadMedia(name: string, major: number, path: string): Promise<void> {
-  const res = await fetch(`${apiBase()}${mediaPath(name, major)}/file?path=${encodeURIComponent(path)}`,
+  const res = await apiFetch(`${apiBase()}${mediaPath(name, major)}/file?path=${encodeURIComponent(path)}`,
                           { headers: authHeaders() });
   if (res.status === 401) throw new UnauthorizedError();
   if (!res.ok) throw new Error(`download failed: ${res.status}`);
@@ -1364,14 +1373,14 @@ export async function downloadMedia(name: string, major: number, path: string): 
 export async function uploadMedia(name: string, major: number, path: string, file: File): Promise<void> {
   const form = new FormData();
   form.append('file', file);
-  const res = await fetch(`${apiBase()}${mediaPath(name, major)}/file?path=${encodeURIComponent(path)}`,
+  const res = await apiFetch(`${apiBase()}${mediaPath(name, major)}/file?path=${encodeURIComponent(path)}`,
                           { method: 'POST', headers: authHeaders(), body: form });
   if (res.status === 401) throw new UnauthorizedError();
   if (!res.ok) throw new Error((await res.json().catch(() => null))?.detail ?? `upload failed: ${res.status}`);
 }
 
 export async function deleteMedia(name: string, major: number, path: string): Promise<void> {
-  const res = await fetch(`${apiBase()}${mediaPath(name, major)}/file?path=${encodeURIComponent(path)}`,
+  const res = await apiFetch(`${apiBase()}${mediaPath(name, major)}/file?path=${encodeURIComponent(path)}`,
                           { method: 'DELETE', headers: authHeaders() });
   if (res.status === 401) throw new UnauthorizedError();
   if (!res.ok) throw new Error((await res.json().catch(() => null))?.detail ?? `delete failed: ${res.status}`);

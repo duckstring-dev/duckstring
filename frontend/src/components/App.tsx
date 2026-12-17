@@ -1,9 +1,9 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { useLiveStore } from '@/lib/store';
-import { BATCH_OPS, type BatchOp } from '@/lib/api';
+import { BATCH_OPS, stripHashKey, type BatchOp } from '@/lib/api';
 import { useIsMobile, useIsShort } from '@/lib/useIsMobile';
 import { DagCanvas } from './DagCanvas';
 import { Sidebar, TracePanel } from './Sidebar';
@@ -17,8 +17,8 @@ import { TopBar } from './OptionsMenu';
 const POLL_MS = 1000;
 
 // Shown when the Catchment answers 401 (it was started with --key / --generate-key). The key is
-// kept in localStorage and sent as a Bearer header on every request; a wrong key re-raises 401 so
-// the prompt simply stays up.
+// handed to the Catchment, which keeps it in an httponly cookie for this browser; a refused key
+// leaves the prompt up.
 function KeyPrompt() {
   const submitApiKey = useLiveStore((s) => s.submitApiKey);
   const [value, setValue] = useState('');
@@ -325,6 +325,8 @@ function loadBottomHeight(): number {
   return 240;
 }
 
+const noSubscription = () => () => {};
+
 function loadBottomOpen(): boolean {
   try {
     const v = window.localStorage.getItem(BOTTOM_OPEN_KEY);
@@ -342,21 +344,19 @@ export function App() {
   const isMobile = useIsMobile();
   const isShort = useIsShort();
   const appId = useSelectedApp();
-  const [bottomOpen, setBottomOpen] = useState(true);
-  const [bottomHeight, setBottomHeight] = useState(240);
-
-  // Restore saved desktop bottom-panel state after hydration.
-  useEffect(() => {
-    setBottomOpen(loadBottomOpen());
-    setBottomHeight(loadBottomHeight());
-  }, []);
+  // The desktop bottom panel's saved state: the defaults while prerendered and hydrating, then what this browser
+  // saved, until changed here.
+  const savedOpen = useSyncExternalStore(noSubscription, loadBottomOpen, () => true);
+  const savedHeight = useSyncExternalStore(noSubscription, loadBottomHeight, () => 240);
+  const [openChoice, setOpenChoice] = useState<boolean | null>(null);
+  const [heightChoice, setBottomHeight] = useState<number | null>(null);
+  const bottomOpen = openChoice ?? savedOpen;
+  const bottomHeight = heightChoice ?? savedHeight;
 
   const toggleBottom = () => {
-    setBottomOpen((prev) => {
-      const next = !prev;
-      try { window.localStorage.setItem(BOTTOM_OPEN_KEY, next ? '1' : '0'); } catch {}
-      return next;
-    });
+    const next = !bottomOpen;
+    setOpenChoice(next);
+    try { window.localStorage.setItem(BOTTOM_OPEN_KEY, next ? '1' : '0'); } catch {}
   };
 
   const startResize = (e: React.MouseEvent) => {
@@ -400,6 +400,8 @@ export function App() {
           </div>
         </div>
   );
+
+  useEffect(() => stripHashKey(), []);
 
   useEffect(() => {
     // Long-poll loop: refresh() holds (via /api/status?since=) until the engine state changes, then

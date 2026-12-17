@@ -66,6 +66,8 @@ A connection test (`/spouts/test`, `/alerts/{name}/test`) that fails returns `20
 | Method | Path | Level | Description |
 |---|---|---|---|
 | GET | `/api/health` | none | Liveness check. |
+| POST | `/api/session` | the key given | The web UI's sign-in. Body: `key`. Sets httponly cookies for the API and for Apps, and answers the key's `access_level`. The API accepts the cookie only with the header `x-duckstring-ui: 1`, which this route needs too. |
+| DELETE | `/api/session` | none | The web UI's sign-out: clears both cookies. Needs `x-duckstring-ui: 1`. |
 | GET | `/api/catchment/identity` | read | The Catchment's name and id. |
 | GET | `/api/catchment/settings` | read | Data root, share store and cloud status. |
 | PUT | `/api/catchment/settings` | full | Set the data root. |
