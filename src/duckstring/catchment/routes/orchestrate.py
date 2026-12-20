@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
+from ... import __version__
 from .. import auth
 
 router = APIRouter()
@@ -60,7 +61,7 @@ async def status(
     the UI updates the instant anything changes instead of on a fixed timer. The payload's ``version``
     is the token to pass back as ``since``. ``access_level`` is the caller's level — the UI gates its
     controls on it (so a read/demand key sees no dead buttons). ``signed_in``: the request used the UI's
-    session cookie."""
+    session cookie. ``duckstring_version``: the Duckstring this Catchment runs."""
     driver = _driver(request)
     if since is not None:
         for _ in range(int(_STATUS_WAIT_TIMEOUT / _STATUS_WAIT_TICK)):
@@ -72,6 +73,7 @@ async def status(
     payload = await run_in_threadpool(driver.status)
     payload["access_level"] = auth.LEVEL_TO_NAME[principal.level]
     payload["signed_in"] = auth.by_session(request)  # the UI's session: it offers Sign out
+    payload["duckstring_version"] = __version__  # what a client building for this Catchment should match
     # NOTE: the cloud gate (data root + creds + provider readiness + credential validity) is deliberately
     # NOT on this ~1 s poll — it changes rarely and its checks (secret store, env, the STS refresh) don't
     # belong in the engine-state hot path. The UI polls it slowly via GET /api/catchment/settings.

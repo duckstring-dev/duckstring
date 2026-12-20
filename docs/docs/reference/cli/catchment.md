@@ -92,13 +92,15 @@ Removes a registration. For a Catchment on this machine, asks whether to delete 
 ### `settings`
 
 ```bash
-duckstring catchment settings [-c NAME] [--data-root URI] [--share-store URI] [--run-slots N]
-                              [--memory-budget SIZE]
+duckstring catchment settings [-c NAME] [--data-root URI] [--share-store URI] [--shared-secrets NAMES]
+                              [--run-slots N] [--memory-budget SIZE]
 ```
 
 Shows the Catchment's cloud configuration, including whether cloud compute is enabled. With `--data-root`, sets where published tables are stored (`s3://`, `gs://`, `az://`, `abfss://` or a shared path). The data root can only be changed before any Pond has published data. The data root's scheme picks the Catchment's cloud (`s3://` AWS, `az://` or `abfss://` Azure, `gs://` Google Cloud), and cloud compute is enabled once that cloud's credentials are available to the Catchment. The output's `compute` line says whether it is, and why not.
 
 With `--share-store`, sets where [Shares](#shares) live by default: a Share made without `--store` is kept at the share store followed by its name. Existing Shares keep their stores, and an empty value removes the setting. The output's `shares` line shows it.
+
+With `--shared-secrets`, names secrets every Pond and App gets without declaring them in [`[pond] secrets`](../pond_toml.md#pond), separated by commas, such as `--shared-secrets API_BASE_URL,API_KEY`. Each is set in the environment of every Run and App instance as a declared secret is: from the [secret store](secret.md), else the Catchment's own environment. Names can't start with `DUCKSTRING_`, and an empty value removes the setting. The output's `secrets` line lists them and marks any set in neither place.
 
 With `--run-slots` and `--memory-budget`, sets how the Ducks on the Catchment's own machine share its memory: the budget, such as `12GB`, divided into that many [memory slots](../environment.md#ducks) (`0` turns them off). `default` for either reverts to the environment variable or the built-in default. The settings persist across restarts and apply to Runs that start after the change. The output's `memory` line shows them.
 

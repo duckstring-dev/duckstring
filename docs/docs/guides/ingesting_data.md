@@ -102,6 +102,8 @@ duckstring secret set SHOP_DATABASE_URL
 
 Each Run, the Catchment sends the Pond's Duck the current values, wherever the Duck runs, and the Duck sets them as environment variables. A changed secret reaches the next Run. A name missing from the store is taken from the Catchment's own environment, and one set in neither is named when the Pond is deployed and in `duckstring status --json` as `secrets_missing`. `duckstring pond run` reads them from your shell.
 
+A credential every Pond reads, such as an API key shared across the Catchment, can be given to all of them at once instead of declared in each: `duckstring catchment settings --shared-secrets API_KEY`.
+
 For cloud services, a Duck in the cloud can use the identity it runs as instead: its task or instance role on AWS, its managed identity on Azure, or its service account on Google Cloud. See Cloud Compute on [AWS](cloud_compute_on_aws.md), [Azure](cloud_compute_on_azure.md) or [Google Cloud](cloud_compute_on_google_cloud.md).
 
 ## Choosing a table type

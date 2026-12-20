@@ -169,19 +169,11 @@ def _secrets(value) -> list[str] | None:
     instance's) from the Catchment's secret store, else the Catchment's own environment, at each Run."""
     if value is None:
         return None
-    import re
+    from ..secrets import check_secret_names
 
     if not isinstance(value, list) or any(not isinstance(v, str) for v in value):
         raise ValueError('pond.toml [pond] secrets: expected a list of names, such as ["SHOP_DATABASE_URL"]')
-    bad = [v for v in value if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", v)]
-    if bad:
-        raise ValueError(f"pond.toml [pond] secrets: {', '.join(map(repr, bad))} isn't a secret name "
-                         "(letters, digits and underscores, not starting with a digit)")
-    reserved = [v for v in value if v.upper().startswith("DUCKSTRING_")]
-    if reserved:
-        raise ValueError(f"pond.toml [pond] secrets: {', '.join(reserved)}: names starting DUCKSTRING_ are "
-                         "Duckstring's own settings")
-    return list(dict.fromkeys(value)) or None
+    return check_secret_names(value, "pond.toml [pond] secrets") or None
 
 
 def _external(value) -> list[str] | None:

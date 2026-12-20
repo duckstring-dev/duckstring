@@ -116,6 +116,8 @@ def get_settings(request: Request):
     with locked(db):
         status["has_data"] = cloud.has_published_data(db)
     status["share_store"] = _redacted_share_store(app.state.driver.share_store_setting())
+    status["shared_secrets"] = app.state.driver.shared_secrets()
+    status["shared_secrets_missing"] = app.state.driver.shared_secrets_missing()
     return status
 
 
@@ -139,6 +141,22 @@ def put_share_store(request: Request, body: _ShareStoreBody):
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     return {"share_store": _redacted_share_store(driver.share_store_setting())}
+
+
+class _SharedSecretsBody(BaseModel):
+    shared_secrets: list[str] = []  # empty: none
+
+
+@router.put("/catchment/shared-secrets", dependencies=[auth.full])
+def put_shared_secrets(request: Request, body: _SharedSecretsBody):
+    """The secrets every Pond and App gets as if it had declared them in ``[pond] secrets``: names only, each
+    resolved from the secret store, else the Catchment's environment, at each Run and instance start."""
+    driver = request.app.state.driver
+    try:
+        names = driver.set_shared_secrets([n.strip() for n in body.shared_secrets if n.strip()])
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {"shared_secrets": names, "shared_secrets_missing": driver.shared_secrets_missing()}
 
 
 def _catchment_name(db) -> str:

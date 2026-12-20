@@ -65,6 +65,7 @@ from ..trickle_io import first_row
 from . import app_scaling, providers
 from .edges import EdgesMixin
 from .puddles import PuddlesMixin
+from .secrets import check_secret_names
 from .shares import SharesMixin
 from .taps import TapsMixin
 
@@ -74,6 +75,7 @@ _log = logging.getLogger("duckstring.catchment")
 # DUCKSTRING_RUN_SLOTS slots (0 turns the gate off), each worth budget / slots. The budget is
 # DUCKSTRING_MEMORY_BUDGET, else 80% of physical memory less 2 GB for the Catchment and the OS. A Duck with
 # nothing in flight drops to DUCKSTRING_IDLE_MEMORY, which releases DuckDB's cache.
+SHARED_SECRETS_KEY = "shared_secrets"  # catchment_setting: a JSON list of names every Pond and App gets
 _DEFAULT_RUN_SLOTS = 4
 _DEFAULT_IDLE_MEMORY = "256MB"
 _MIN_DUCKDB_GRANT = 256 * 10**6  # never set DuckDB below this
@@ -446,6 +448,7 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
         self.base_url = base_url
         self.launcher = launcher
         self.lock = getattr(db, "lock", None) or threading.RLock()  # the connection's (see db.Connection)
+        self._shared_secrets: list[str] | None = None  # the shared_secrets setting, read once (shared_secrets)
         self.state = EngineState()
         # All dicts below are keyed by the pond key "{name}@{major}" — one entry per major line.
         self.meta: dict[str, dict] = {}  # key -> {name, major, version_id, version, source_path, ...}
@@ -4834,13 +4837,40 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
 
     # ─── Version contract (schema) ───────────────────────────────────────────────
 
+    def shared_secrets(self) -> list[str]:
+        """The secrets every Pond and App gets as if it had declared them (the ``shared_secrets`` setting)."""
+        if self._shared_secrets is None:
+            from .cloud import get_setting
+
+            with self.lock:
+                raw = get_setting(self.db, SHARED_SECRETS_KEY)
+            self._shared_secrets = json.loads(raw) if raw else []
+        return list(self._shared_secrets)
+
+    def set_shared_secrets(self, names: list[str]) -> list[str]:
+        """Name the secrets every Pond and App gets, without declaring them in ``[pond] secrets``. Each is
+        resolved as a declared one is (the secret store, else this Catchment's environment), so a value set or
+        rotated later reaches each Run at its next job and each App instance at its next start. An empty list
+        removes the setting."""
+        from .cloud import set_setting
+
+        names = check_secret_names(names, "shared secrets")
+        with self.lock:
+            set_setting(self.db, SHARED_SECRETS_KEY, json.dumps(names) if names else None)
+            self._shared_secrets = names
+        return names
+
+    def shared_secrets_missing(self) -> list[str]:
+        """The shared secrets set neither in the secret store nor in this Catchment's environment."""
+        return [n for n in self.shared_secrets() if secret_value(n) is None and n not in os.environ]
+
     def pond_secrets(self, pond: str) -> dict[str, str]:
-        """The values of the secrets ``pond`` declares (``[pond] secrets``): each from the secret store, else this
-        Catchment's environment; a name set in neither is left out (``secrets_missing``). **Never log or persist
-        the result.**"""
+        """The values of the secrets ``pond`` declares (``[pond] secrets``) and the shared ones every Pond gets
+        (``shared_secrets``): each from the secret store, else this Catchment's environment; a name set in neither
+        is left out (``secrets_missing``). **Never log or persist the result.**"""
         meta = self.meta.get(pond) or {}
         out: dict[str, str] = {}
-        for name in meta.get("secrets") or ():
+        for name in dict.fromkeys([*(meta.get("secrets") or ()), *self.shared_secrets()]):
             value = secret_value(name)
             if value is None:
                 value = os.environ.get(name)

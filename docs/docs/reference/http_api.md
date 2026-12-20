@@ -74,6 +74,7 @@ A connection test (`/spouts/test`, `/alerts/{name}/test`) that fails returns `20
 | GET | `/api/catchment/resources` | read | Memory budget, run slots, current and recent use, and daily, monthly and yearly totals. |
 | PUT | `/api/catchment/resources` | full | Set or reset the run slots and the memory budget. |
 | PUT | `/api/catchment/share-store` | full | Set where Shares live by default. Body: `share_store` (empty removes it). |
+| PUT | `/api/catchment/shared-secrets` | full | Name the secrets every Pond and App gets without declaring them. Body: `shared_secrets`, a list of names (empty removes them). |
 | GET | `/api/catchment/duck-pools` | read | Built-in and defined pools. |
 | POST | `/api/catchment/duck-pools` | full | Create or update a pool. |
 | DELETE | `/api/catchment/duck-pools/{name}` | full | Remove a pool. |
@@ -116,7 +117,7 @@ A connection test (`/spouts/test`, `/alerts/{name}/test`) that fails returns `20
 
 | Method | Path | Level | Description |
 |---|---|---|---|
-| GET | `/api/status` | read | Every Pond's state, freshness, recurring Refreshes and failures, the edges between Ponds, and the caller's access level. |
+| GET | `/api/status` | read | Every Pond's state, freshness, recurring Refreshes and failures, the edges between Ponds, the caller's access level, and the Duckstring version the Catchment runs (`duckstring_version`). |
 | GET | `/api/runs` | read | Run history, newest first. Parameters: `pond`, `lineage` (include upstream Ponds), `ripples` (include Ripple Runs), `limit` (up to 1000). |
 | GET | `/api/view` | read | The Pond graph, including Ponds in upstream Catchments reached through ducts. |
 | GET | `/api/lineage` | read | Observed table lineage. Parameters: `pond`, `major`, `table`, `columns`. |
