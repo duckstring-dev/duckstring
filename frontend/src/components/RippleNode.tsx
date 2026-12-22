@@ -1,60 +1,115 @@
 'use client';
 
 import { memo } from 'react';
-import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { useLiveStore, formatAge, stateColor, nodeFill } from '@/lib/store';
-import { DemandIndicators } from './DemandIndicators';
+import type { NodeProps } from '@xyflow/react';
+import { useLiveStore, stateColor, THEME_BRAND } from '@/lib/store';
+import type { PcbPin } from '@/lib/pcb';
+import { FreshnessAge } from '@/lib/clock';
+import { useCanvasContext } from './CanvasContext';
+import { PcbPinPads } from './PondNode';
+
+const SANS = "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+const MONO = "ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace";
 
 export const RippleNode = memo(function RippleNode({ data }: NodeProps) {
   const rippleId = data.rippleId as string;
-  // TB (mobile) layout: intra-pond flow also runs top→bottom.
   const vertical = data.vertical as boolean | undefined;
+  const inPins = data.inPins as PcbPin[] | undefined;
+  const outPins = data.outPins as PcbPin[] | undefined;
   const ripple = useLiveStore((s) => s.ripples[rippleId]);
   const view = useLiveStore((s) => s.rippleViews[rippleId]);
-  const selectedRippleId = useLiveStore((s) => s.selectedRippleId);
+  const isSelected = useLiveStore((s) => s.selectedRippleId === rippleId);
   const selectRipple = useLiveStore((s) => s.selectRipple);
-  const now = useLiveStore((s) => s.now);
+  const selectorActive = useLiveStore((s) => s.selectorMode);
+  const { highlight } = useCanvasContext();
 
   if (!ripple || !view) return null;
 
-  const borderColor = stateColor(view);
-  const isSelected = selectedRippleId === rippleId;
-  // Started-run freshness: in-flight start while running, else last completed freshness.
-  const startedF = view.status === 'running' ? view.startF : view.endF;
+  const accent = stateColor(view);
+  const isIdle = view.status === 'idle';
+  const dimmed = !selectorActive && highlight !== null && !highlight.nodes.has(ripple.pondId);
 
   return (
     <div
       onClick={(e) => {
         e.stopPropagation();
-        selectRipple(rippleId);
+        if (!selectorActive) selectRipple(rippleId);
       }}
       style={{
-        border: `2px solid ${borderColor}`,
-        boxShadow: isSelected ? `0 0 0 2px ${borderColor}` : undefined,
-        borderRadius: 6,
+        position: 'relative',
+        border: isSelected
+          ? `1.5px solid ${isIdle ? THEME_BRAND : accent}`
+          : isIdle
+            ? '1px solid rgba(203, 213, 225, 0.22)'
+            : `1px solid ${accent}99`,
+        boxShadow: isSelected
+          ? `0 0 0 2px ${isIdle ? 'rgba(6, 196, 230, 0.24)' : `${accent}33`}`
+          : 'inset 0 1px 0 rgba(255, 255, 255, 0.05)',
+        borderRadius: 5,
         padding: '6px 10px',
-        background: nodeFill(borderColor),
+        background: isIdle ? '#171d27' : `${accent}18`,
         cursor: 'pointer',
         width: '100%',
-        height: 80,
+        height: '100%',
         boxSizing: 'border-box',
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'center',
-        gap: 4,
+        gap: 3,
         userSelect: 'none',
+        fontFamily: SANS,
+        opacity: dimmed ? 0.28 : 1,
+        transition: 'opacity 140ms ease, border-color 140ms ease',
       }}
     >
-      <Handle type="target" position={vertical ? Position.Top : Position.Left} style={{ background: '#52525b' }} />
-      <span style={{ fontSize: 12, fontWeight: 600, color: '#e4e4e7', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-        {ripple.name}
-      </span>
-      <span style={{ fontSize: 11, color: '#71717a', display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
-        <DemandIndicators demandF={view.demandF} now={now} />
-        <span style={{ color: '#a1a1aa' }}>↑{formatAge(startedF, now)} ({view.runsStarted})</span>
-        <span>✓{formatAge(view.endF, now)} ({view.runsCompleted})</span>
-      </span>
-      <Handle type="source" position={vertical ? Position.Bottom : Position.Right} style={{ background: '#52525b' }} />
+      <PcbPinPads
+        inPins={inPins}
+        outPins={outPins}
+        vertical={vertical}
+        rimColor={isSelected ? THEME_BRAND : isIdle ? '#5a7186' : accent}
+        compact
+      />
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+        <span
+          className={view.status === 'running' ? 'ds-pulse-dot' : undefined}
+          style={{
+            width: 6,
+            height: 6,
+            borderRadius: '50%',
+            background: isIdle ? '#3f3f46' : accent,
+            flexShrink: 0,
+          }}
+        />
+        <span
+          title={ripple.name}
+          style={{
+            fontSize: 12,
+            fontWeight: 500,
+            color: '#e4e4e7',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {ripple.name}
+        </span>
+      </div>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          fontSize: 10,
+          paddingLeft: 12,
+        }}
+      >
+        <span style={{ color: isIdle ? '#7e7e8f' : accent, fontWeight: isIdle ? 400 : 500 }}>
+          {isIdle ? 'idle' : view.status}
+        </span>
+        <span style={{ fontFamily: MONO, color: '#9494a6' }}>
+          <FreshnessAge ts={view.endF} />
+        </span>
+      </div>
     </div>
   );
 });

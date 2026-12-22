@@ -52,6 +52,7 @@ class Event:
                                # degrading Flock is visible (/metrics + /api/status): a failed dispatch
                                # still runs local, so it is otherwise indistinguishable from a working
                                # one. Observability only — never engine state.
+    resources: dict | None = None  # per-run resource summary / 15s sample telemetry (observability only)
 
     def payload(self) -> dict:
         d = {"kind": self.kind, "f": self.f.isoformat(), "status": self.status, "retry": self.retry,
@@ -78,6 +79,8 @@ class Event:
             d["lineage"] = self.lineage
         if self.flock is not None:
             d["flock"] = self.flock
+        if self.resources is not None:
+            d["resources"] = self.resources
         return d
 
 

@@ -24,6 +24,20 @@ SECRETS_FILE = "secrets.json"  # at the Catchment root; EXCLUDED from the archiv
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")  # a clean ${secret:NAME} reference (env-var-like)
 
 
+def check_secret_names(names: list[str], where: str) -> list[str]:
+    """Names a Pond or App is given as environment variables (``[pond] secrets``, the shared secrets): each a
+    clean name, none of Duckstring's own (``DUCKSTRING_*``). Raises ``ValueError`` naming ``where``; returns them
+    once each, in order."""
+    bad = [n for n in names if not _NAME.fullmatch(n)]
+    if bad:
+        raise ValueError(f"{where}: {', '.join(map(repr, bad))} isn't a secret name "
+                         "(letters, digits and underscores, not starting with a digit)")
+    reserved = [n for n in names if n.upper().startswith("DUCKSTRING_")]
+    if reserved:
+        raise ValueError(f"{where}: {', '.join(reserved)}: names starting DUCKSTRING_ are Duckstring's own settings")
+    return list(dict.fromkeys(names))
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 

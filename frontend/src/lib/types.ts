@@ -37,9 +37,16 @@ export interface Ripple {
 
 // Freshness is a ms-epoch (0 = NEVER, so formatAge renders "—"); demandF is null when the node has not been
 // asked for anything it hasn't met (vs. 0, which would be a real timestamp).
+export interface ActiveRunRef {
+  f: string;
+  startedAt: number;
+}
+
 export interface NodeView {
   status: DemandStatus;
   startF: number;
+  startedAt: number | null; // wall-clock start of the oldest in-flight Run (ms epoch), null when not running
+  activeRuns?: ActiveRunRef[]; // all simultaneous in-flight Runs of this Pond, oldest start first
   endF: number;
   demandF: number | null;
   runsStarted: number;
@@ -94,8 +101,18 @@ export interface PondInfo {
   // The most recent Flock dispatch failure — a failed dispatch still completes the run on local
   // compute, so this warning is the only visible tell that the Flock is degrading. Null when clean.
   flockError: string | null;
-  // Memory slots: held/of/needed, and the queue place while waiting for them (null when not gated).
-  memory: { slots: number; of: number; need: number; position: number | null } | null;
+  // Memory slots: held/of/needed, queue place while waiting, plus declared/override/effective bytes.
+  memory: {
+    slots: number;
+    of: number;
+    need: number;
+    position: number | null;
+    waitingSince?: number | null;
+    declaredBytes?: number | null;
+    overrideBytes?: number | null;
+    effectiveBytes?: number | null;
+    slotBytes?: number | null;
+  } | null;
   // App nodes only: where it's served, its latest deploy, and its running instance (null while stopped).
   app?: AppInfo | null;
   // Spout nodes only: its egress config + standing-Wake armed state.
@@ -161,6 +178,13 @@ export interface PondRun {
   supersededBy: string | null; // status "superseded": the freshness of the later Run that did its work
   // The async mirror to the durable plane (plans/persist.md) — its own log item, landing after the run.
   persist?: { status: string; error: string | null; startedAt: string | null; finishedAt: string | null } | null;
+  peakMemoryBytes?: number | null;
+  meanMemoryBytes?: number | null;
+  minMemoryBytes?: number | null;
+  peakCpuPercent?: number | null;
+  meanCpuPercent?: number | null;
+  minCpuPercent?: number | null;
+  runPlace?: string | null;
   ripples?: RippleRun[];
 }
 

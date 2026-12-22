@@ -1,17 +1,25 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { fetchAlerts, fetchLineage, fetchRuns, fetchSecrets, openApp, testSpout, type RawAlertChannel, type RawLineageRipple } from '@/lib/api';
-import { useLiveStore, appState, atLeast, formatAge, mapRun, parseTs, runKey, THEME_AMBER, THEME_DEMAND, THEME_SUCCESS, THEME_DANGER, THEME_BLOCKED, THEME_WAKE, THEME_BRAND } from '@/lib/store';
+import { formatBytes, formatBytesInput, formatSlots, slotsWord } from '@/lib/resources';
+import { useLiveStore, appState, atLeast, formatAge, mapRun, parseTs, runKey, stateColor, THEME_AMBER, THEME_DEMAND, THEME_SUCCESS, THEME_DANGER, THEME_BLOCKED, THEME_WAKE, THEME_BRAND } from '@/lib/store';
+import { FreshnessAge, useNow, useSmoothNow } from '@/lib/clock';
+import { computePipelines } from '@/lib/pipelines';
 import type { Pond, PondInfo, PondRun } from '@/lib/types';
 import { AlertChannelForm, ChannelRow } from './AlertsMenu';
 import { DbtIcon } from './DbtIcon';
 import { DuckSection } from './DuckSection';
-import { OpenIcon } from './PondNode';
+import { OpenIcon, TableIcon } from './PondNode';
 import { clock } from './RunHistory';
 import { TraceChart } from './TraceChart';
+import { ResourceChart, type CatchmentResourceMode, type PondResourceMode } from './ResourceChart';
 import { RefreshEditor } from './RefreshEditor';
 import { WindowEditor } from './WindowEditor';
+
+const SANS = "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+const MONO = "ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace";
 
 function Btn({
   onClick,
@@ -33,17 +41,18 @@ function Btn({
       onClick={disabled ? undefined : onClick}
       disabled={disabled}
       style={{
-        background: 'transparent',
-        border: `1px solid ${color}`,
+        background: `${color}14`,
+        border: `1px solid ${color}4d`,
         color,
-        borderRadius: 5,
-        padding: small ? '2px 8px' : '5px 12px',
+        borderRadius: 6,
+        padding: small ? '3px 9px' : '6px 11px',
         fontSize: small ? 11 : 12,
         cursor: disabled ? 'not-allowed' : 'pointer',
         fontWeight: 600,
-        letterSpacing: '0.04em',
+        fontFamily: SANS,
         opacity: disabled ? 0.35 : 1,
         width: block ? '100%' : undefined,
+        transition: 'background 120ms ease, border-color 120ms ease',
       }}
     >
       {children}
@@ -57,14 +66,14 @@ const quadRow: React.CSSProperties = { display: 'grid', gridTemplateColumns: 're
 
 function Label({ children }: { children: React.ReactNode }) {
   return (
-    <div style={{ fontSize: 10, fontWeight: 700, color: '#52525b', letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: 6 }}>
+    <div style={{ fontSize: 10.5, fontWeight: 600, color: '#71717a', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 7, fontFamily: SANS }}>
       {children}
     </div>
   );
 }
 
 function Section({ children }: { children: React.ReactNode }) {
-  return <div style={{ borderTop: '1px solid #27272a', paddingTop: 14, marginTop: 14 }}>{children}</div>;
+  return <div style={{ borderTop: '1px solid rgba(255, 255, 255, 0.07)', paddingTop: 14, marginTop: 14 }}>{children}</div>;
 }
 
 // A bordered, tinted callout for a Pond's failed/blocked state — shown in the Refresh section in place of
@@ -85,16 +94,14 @@ function StatusCard({ color, title, children }: { color: string; title: string; 
 // The reason a Pond is failed/killed/blocked (missing Sources / a failed upstream), with details.
 // Null when the Pond is healthy.
 function StatusBox({ info, ponds, canControl }: { info: PondInfo; ponds: Record<string, Pond>; canControl: boolean }) {
-  const bullets = (items: string[], render: (s: string) => string) => (
+  const jumpToPond = useLiveStore((s) => s.jumpToPond);
+  const bullets = (items: string[], render: (s: string) => React.ReactNode) => (
     <ul style={{ margin: 0, paddingLeft: 18, color: '#fafafa', listStyleType: 'disc', listStylePosition: 'outside' }}>
       {items.map((s) => <li key={s} style={{ marginTop: 2 }}>{render(s)}</li>)}
     </ul>
   );
 
   if (info.isFailed) {
-    // A contract failure gets its own sub-reason: the Duck refused to publish (last-good data is
-    // intact) because the output broke the major line's additive schema contract — the remedy is a
-    // major bump (or restoring the columns), not a retry.
     const contract = info.failureKind === 'contract';
     return (
       <StatusCard color={THEME_DANGER} title={contract ? 'Failed · Contract violation' : 'Failed'}>
@@ -122,7 +129,23 @@ function StatusBox({ info, ponds, canControl }: { info: PondInfo; ponds: Record<
       return <StatusCard color={THEME_BLOCKED} title="Blocked · Missing Sources">{bullets(info.missingSources, (s) => s)}</StatusCard>;
     }
     if (info.blockedBy.length > 0) {
-      return <StatusCard color={THEME_BLOCKED} title="Blocked · Upstream unavailable">{bullets(info.blockedBy, (s) => ponds[s]?.name ?? s)}</StatusCard>;
+      return (
+        <StatusCard color={THEME_BLOCKED} title="Blocked · Upstream unavailable">
+          {bullets(info.blockedBy, (s) =>
+            ponds[s] ? (
+              <button
+                type="button"
+                onClick={() => jumpToPond(s)}
+                style={{ background: 'none', border: 'none', padding: 0, color: '#fca5a5', textDecoration: 'underline', cursor: 'pointer', font: 'inherit' }}
+              >
+                {ponds[s].name}
+              </button>
+            ) : (
+              s
+            ),
+          )}
+        </StatusCard>
+      );
     }
     return <StatusCard color={THEME_BLOCKED} title="Blocked" />;
   }
@@ -130,7 +153,7 @@ function StatusBox({ info, ponds, canControl }: { info: PondInfo; ponds: Record<
     const { position, need, of } = info.memory;
     return (
       <StatusCard color={THEME_AMBER} title="Waiting for memory">
-        {position === 1 ? 'Next' : `Number ${position}`} in the queue for this machine’s memory. It needs {need} of {of} slots.
+        {position === 1 ? 'Next' : `Number ${position}`} in the queue for this machine’s memory. It needs {formatSlots(need)} of {of} {slotsWord(need)}.
       </StatusCard>
     );
   }
@@ -146,7 +169,9 @@ function AppPanel({ pond, canDemand, canControl, onOptions, mobile }: {
   const view = useLiveStore((s) => s.pondViews[pond.id]);
   const ponds = useLiveStore((s) => s.ponds);
   const pondViews = useLiveStore((s) => s.pondViews);
-  const now = useLiveStore((s) => s.now);
+  const now = useNow(true);
+  const jumpToPond = useLiveStore((s) => s.jumpToPond);
+  const openDataViewer = useLiveStore((s) => s.openDataViewer);
   const restartApp = useLiveStore((s) => s.restartApp);
   const kill = useLiveStore((s) => s.kill);
   const runs = useLiveStore((s) => s.selectedPondRuns);
@@ -220,25 +245,49 @@ function AppPanel({ pond, canDemand, canControl, onOptions, mobile }: {
           </div>
         </div>
         {app && (
-          <button
-            onClick={() => openApp(app.path)}
-            style={{
-              width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
-              background: `${THEME_BRAND}14`, border: `1px solid ${THEME_BRAND}`, borderRadius: 6, padding: '8px 12px',
-              color: THEME_BRAND, fontSize: 12, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit',
-            }}
-          >
-            <OpenIcon /> Open App
-          </button>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <button
+              onClick={() => openApp(app.path)}
+              style={{
+                width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
+                background: `${THEME_BRAND}14`, border: `1px solid ${THEME_BRAND}66`, borderRadius: 6, padding: '8px 12px',
+                color: THEME_BRAND, fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: SANS,
+              }}
+            >
+              <OpenIcon /> Open App
+            </button>
+            {(app.records || app.media) && app.dataState && (
+              <button
+                onClick={() => openDataViewer(pond.id)}
+                style={{
+                  width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
+                  background: '#18181d', border: '1px solid rgba(255, 255, 255, 0.12)', borderRadius: 6, padding: '7px 12px',
+                  color: '#e4e4e7', fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: SANS,
+                }}
+              >
+                <TableIcon /> View Records &amp; Media
+              </button>
+            )}
+          </div>
         )}
         {pond.sources.length > 0 && (
           <div style={{ marginTop: 14 }}>
             <Label>Sources</Label>
             {pond.sources.map((sid) => (
-              <div key={sid} style={{ display: 'flex', fontSize: 12, color: '#a1a1aa', marginBottom: 3, gap: 8 }}>
+              <button
+                key={sid}
+                type="button"
+                className="ds-link-row"
+                onClick={() => jumpToPond(sid)}
+                style={{
+                  width: '100%', display: 'flex', alignItems: 'center', fontSize: 12, color: '#a1a1aa',
+                  marginBottom: 2, gap: 8, background: 'transparent', border: 'none', borderRadius: 5,
+                  padding: '3px 6px', margin: '0 -6px 2px', cursor: 'pointer', fontFamily: SANS, textAlign: 'left',
+                }}
+              >
                 <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{ponds[sid]?.name ?? sid}</span>
-                <span style={{ color: '#71717a' }}>{formatAge(pondViews[sid]?.endF ?? 0, now)}</span>
-              </div>
+                <span style={{ color: '#71717a', fontFamily: MONO, fontSize: 11 }}>{formatAge(pondViews[sid]?.endF ?? 0, now)}</span>
+              </button>
             ))}
           </div>
         )}
@@ -294,7 +343,7 @@ function AppPanel({ pond, canDemand, canControl, onOptions, mobile }: {
 function SpoutPanel({ pond, canControl }: { pond: Pond; canControl: boolean }) {
   const info = useLiveStore((s) => s.pondInfo[pond.id]);
   const view = useLiveStore((s) => s.pondViews[pond.id]);
-  const now = useLiveStore((s) => s.now);
+  const now = useNow(true);
   const spoutControl = useLiveStore((s) => s.spoutControl);
   const removeSpout = useLiveStore((s) => s.removeSpout);
   const cfg = info?.spout;
@@ -686,7 +735,7 @@ function rippleTrace(runs: PondRun[], rippleName: string): TracePoint[] {
 // The interactive timing chart wired to run selection: clicking a point opens that run in Run Detail;
 // the selected run (from anywhere, e.g. a Run History click) enlarges its point here. An App's runs are
 // instant passes with no Run Detail to open: its chart is interval and age, and not clickable.
-function RunTrace({ points, app = false }: { points: TracePoint[]; app?: boolean }) {
+function RunTrace({ points, app = false, width, height }: { points: TracePoint[]; app?: boolean; width?: number; height?: number }) {
   const selectRun = useLiveStore((s) => s.selectRun);
   const selectedRun = useLiveStore((s) => s.selectedRun);
   const selectedKey = selectedRun && !app ? runKey(selectedRun) : null;
@@ -696,6 +745,8 @@ function RunTrace({ points, app = false }: { points: TracePoint[]; app?: boolean
       selectedKey={selectedKey}
       durations={!app}
       empty={app ? 'No data yet.' : undefined}
+      width={width}
+      height={height}
       onSelect={app ? undefined : (key) => { const p = points.find((x) => x.key === key); if (p) selectRun(p.run); }}
     />
   );
@@ -705,18 +756,24 @@ function RunTrace({ points, app = false }: { points: TracePoint[]; app?: boolean
 
 const modalBackdrop: React.CSSProperties = {
   position: 'fixed', inset: 0, zIndex: 1100, display: 'flex', alignItems: 'center', justifyContent: 'center',
-  background: 'rgba(9,9,11,0.78)', backdropFilter: 'blur(2px)', fontFamily: 'ui-monospace, SFMono-Regular, monospace',
+  background: 'rgba(7,9,12,0.8)', backdropFilter: 'blur(4px)', fontFamily: SANS,
 };
 
 function PondOptionsModal({ pond, canControl, onClose }: { pond: Pond; canControl: boolean; onClose: () => void }) {
   const pondInfo = useLiveStore((s) => s.pondInfo);
   const setBudget = useLiveStore((s) => s.setBudget);
+  const setDuck = useLiveStore((s) => s.setDuck);
   const cloudEnabled = useLiveStore((s) => s.cloud?.cloud_enabled ?? false);
   const info = pondInfo[pond.id];
   // Retry-budget inputs, seeded from the Pond's live config (the modal remounts per pond, so a plain
   // initializer is enough — no re-seed-on-poll dance needed).
   const [immRetries, setImmRetries] = useState(info ? String(info.immediateRetries) : '0');
   const [srcRetries, setSrcRetries] = useState(info ? String(info.sourceRetries) : '0');
+  const [memInput, setMemInput] = useState(() =>
+    formatBytesInput(info?.memory?.overrideBytes ?? info?.memory?.declaredBytes ?? null),
+  );
+  const [memErr, setMemErr] = useState<string | null>(null);
+  const [memBusy, setMemBusy] = useState(false);
 
   // The cloud gate is event-driven — freshen it when this modal opens (its Compute section reads it).
   useEffect(() => { void useLiveStore.getState().refreshCloud(); }, []);
@@ -726,6 +783,38 @@ function PondOptionsModal({ pond, canControl, onClose }: { pond: Pond; canContro
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  const saveMemory = async () => {
+    setMemErr(null);
+    setMemBusy(true);
+    try {
+      const trimmed = memInput.trim();
+      if (!trimmed) {
+        await setDuck(pond.id, { clear_memory: true });
+      } else {
+        await setDuck(pond.id, { memory_bytes: trimmed });
+      }
+    } catch (e) {
+      setMemErr(e instanceof Error ? e.message : 'Invalid memory size');
+    } finally {
+      setMemBusy(false);
+    }
+  };
+
+  const resetMemory = async () => {
+    setMemErr(null);
+    setMemBusy(true);
+    try {
+      await setDuck(pond.id, { clear_memory: true });
+      setMemInput(formatBytesInput(info?.memory?.declaredBytes ?? null));
+    } catch (e) {
+      setMemErr(e instanceof Error ? e.message : 'Reset failed');
+    } finally {
+      setMemBusy(false);
+    }
+  };
+
+  const mem = info?.memory ?? null;
 
   return (
     <div onClick={onClose} style={modalBackdrop}>
@@ -772,6 +861,45 @@ function PondOptionsModal({ pond, canControl, onClose }: { pond: Pond; canContro
               ))}
             </Section>
           )}
+          {/* Memory allocation override (always available for regular Ponds & Apps, not gated on cloud). */}
+          {canControl && !pond.isDraw && !pond.isSpout && (
+            <Section>
+              <Label>Memory</Label>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', fontSize: 11, color: '#94a3b8', marginBottom: 6, fontFamily: MONO }}>
+                <span>
+                  declared {mem?.declaredBytes ? formatBytes(mem.declaredBytes) : 'default'}
+                  {mem?.overrideBytes != null && (
+                    <span style={{ color: THEME_BRAND, marginLeft: 6 }}>· override {formatBytes(mem.overrideBytes)}</span>
+                  )}
+                </span>
+                {mem && mem.of > 0 && !pond.isApp && (
+                  <span style={{ color: '#64748b' }}>
+                    {formatSlots(mem.need)}/{mem.of} {slotsWord(mem.need)}
+                  </span>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <input
+                  type="text"
+                  value={memInput}
+                  disabled={memBusy}
+                  placeholder={mem?.slotBytes ? `${formatBytesInput(mem.slotBytes)} (1 slot)` : 'e.g. 4GB'}
+                  onChange={(e) => setMemInput(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') void saveMemory(); }}
+                  style={{ ...numInput, flex: 1, width: 'auto', fontFamily: MONO }}
+                />
+                <Btn small color={THEME_BRAND} disabled={memBusy} onClick={() => void saveMemory()}>
+                  Set
+                </Btn>
+                {mem?.overrideBytes != null && (
+                  <Btn small color="#94a3b8" disabled={memBusy} onClick={() => void resetMemory()}>
+                    Reset
+                  </Btn>
+                )}
+              </div>
+              {memErr && <div style={{ fontSize: 11, color: THEME_DANGER, marginTop: 4 }}>{memErr}</div>}
+            </Section>
+          )}
           {/* Compute config (full only; Draws/Spouts carry none). Hidden unless cloud is enabled — with
               no remote backend every Duck runs on the Catchment box, so there is nothing to configure. */}
           {canControl && cloudEnabled && info?.duck && (
@@ -814,7 +942,137 @@ function ClearX({ active, onClick, title }: { active: boolean; onClick: () => vo
   );
 }
 
-export function TracePanel() {
+const panelTabBtn = (active: boolean): React.CSSProperties => ({
+  background: active ? 'rgba(6, 196, 230, 0.14)' : 'transparent',
+  border: `1px solid ${active ? 'rgba(6, 196, 230, 0.45)' : 'rgba(203, 213, 225, 0.12)'}`,
+  borderRadius: 5,
+  padding: '2px 7px',
+  fontSize: 10,
+  fontWeight: 600,
+  letterSpacing: '0.05em',
+  textTransform: 'uppercase',
+  color: active ? THEME_BRAND : '#94a3b8',
+  cursor: 'pointer',
+  fontFamily: SANS,
+});
+
+function ExpandIcon() {
+  return (
+    <svg width={12} height={12} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round">
+      <path d="M10 2h4v4M6 14H2v-4M14 2l-5 5M2 14l5-5" />
+    </svg>
+  );
+}
+
+function ChartModal({
+  title,
+  mode,
+  setMode,
+  canShowTiming,
+  pondId,
+  points,
+  isApp,
+  runs,
+  pondResMode,
+  setPondResMode,
+  catchmentResMode,
+  setCatchmentResMode,
+  onClose,
+}: {
+  title: string;
+  mode: 'timing' | 'resources';
+  setMode: (m: 'timing' | 'resources') => void;
+  canShowTiming: boolean;
+  pondId: string | null;
+  points: TracePoint[] | null;
+  isApp: boolean;
+  runs: PondRun[];
+  pondResMode: PondResourceMode;
+  setPondResMode: (m: PondResourceMode) => void;
+  catchmentResMode: CatchmentResourceMode;
+  setCatchmentResMode: (m: CatchmentResourceMode) => void;
+  onClose: () => void;
+}) {
+  const [chartW, setChartW] = useState(740);
+
+  useEffect(() => {
+    const update = () => setChartW(Math.max(280, Math.min(780, window.innerWidth - 96)));
+    update();
+    window.addEventListener('resize', update);
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [onClose]);
+
+  const modal = (
+    <div onClick={onClose} style={modalBackdrop}>
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          background: '#11161f',
+          border: '1px solid rgba(203, 213, 225, 0.14)',
+          borderRadius: 10,
+          width: 'min(860px, 95vw)',
+          maxHeight: '88dvh',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+          color: '#e2e8f0',
+          boxShadow: '0 24px 60px rgba(0, 0, 0, 0.7)',
+        }}
+      >
+        <div style={{
+          display: 'flex', alignItems: 'center', gap: 10, padding: '12px 16px',
+          borderBottom: '1px solid rgba(203, 213, 225, 0.08)', flexShrink: 0,
+        }}>
+          <span style={{ fontSize: 13.5, fontWeight: 600, color: '#f8fafc', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {title}
+          </span>
+          {canShowTiming && (
+            <div style={{ display: 'inline-flex', gap: 4, marginLeft: 4 }}>
+              <button type="button" onClick={() => setMode('timing')} style={panelTabBtn(mode === 'timing')}>Timing</button>
+              <button type="button" onClick={() => setMode('resources')} style={panelTabBtn(mode === 'resources')}>Resources</button>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            title="Close (Esc)"
+            style={{
+              marginLeft: 'auto', background: 'transparent', border: '1px solid rgba(203, 213, 225, 0.14)',
+              borderRadius: 5, color: '#94a3b8', fontSize: 12, lineHeight: 1, padding: '4px 8px', cursor: 'pointer',
+            }}
+          >
+            ✕
+          </button>
+        </div>
+        <div style={{ overflowY: 'auto', padding: '16px 20px 20px', minHeight: 0 }}>
+          {mode === 'timing' && points ? (
+            <RunTrace points={points} app={isApp} width={chartW} height={240} />
+          ) : (
+            <ResourceChart
+              pondId={pondId}
+              runs={runs}
+              width={chartW}
+              expanded
+              pondMode={pondResMode}
+              onPondModeChange={setPondResMode}
+              catchmentMode={catchmentResMode}
+              onCatchmentModeChange={setCatchmentResMode}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  return typeof document !== 'undefined' ? createPortal(modal, document.body) : null;
+}
+
+export function TracePanel({ compactMobile = false }: { compactMobile?: boolean } = {}) {
   const selectedPondId = useLiveStore((s) => s.selectedPondId);
   const selectedRippleId = useLiveStore((s) => s.selectedRippleId);
   const ripples = useLiveStore((s) => s.ripples);
@@ -823,6 +1081,12 @@ export function TracePanel() {
   const selectedRipple = selectedRippleId ? ripples[selectedRippleId] : null;
   const pond = selectedPondId ? ponds[selectedPondId] : null;
   const active = selectedRipple || pond;
+  const canShowTiming = !!active && !pond?.isSpout;
+
+  const [mode, setMode] = useState<'timing' | 'resources'>('resources');
+  const [pondResMode, setPondResMode] = useState<PondResourceMode>('runs');
+  const [catchmentResMode, setCatchmentResMode] = useState<CatchmentResourceMode>('recent');
+  const [expanded, setExpanded] = useState(false);
 
   // Date-range navigation (local day bounds → UTC ISO). Empty = the last RUN_CAP runs (selectedPondRuns);
   // a range fetches that window (capped) from the backend so a long history is navigable.
@@ -833,9 +1097,19 @@ export function TracePanel() {
   const [rangeOpen, setRangeOpen] = useState(false); // the bounds sit behind the title row's "range" toggle
   const showRange = rangeOpen || rangeActive;
 
-  // A selection change abandons a stale range (it would show another node's dates).
+  // A selection change abandons a stale range and defaults appropriately.
   const [prevSel, setPrevSel] = useState(selectedPondId);
-  if (selectedPondId !== prevSel) { setPrevSel(selectedPondId); setFrom(''); setTo(''); setRangeRuns(null); setRangeOpen(false); }
+  if (selectedPondId !== prevSel) {
+    setPrevSel(selectedPondId);
+    setFrom('');
+    setTo('');
+    setRangeRuns(null);
+    setRangeOpen(false);
+    setMode(selectedPondId ? 'timing' : 'resources');
+    setPondResMode(selectedPondId && ponds[selectedPondId]?.isApp ? 'trace' : 'runs');
+  }
+
+  const effectiveMode: 'timing' | 'resources' = canShowTiming ? mode : 'resources';
 
   useEffect(() => {
     if (!rangeActive || !selectedPondId) return;
@@ -849,35 +1123,75 @@ export function TracePanel() {
   }, [rangeActive, from, to, selectedPondId]);
 
   const source = (rangeActive ? rangeRuns ?? [] : selectedPondRuns).slice(0, RUN_CAP); // newest-first
-  let title: string | null = null;
+  let title: string = 'Catchment · resources';
   let points: TracePoint[] | null = null;
-  if (selectedRipple) { title = `${selectedRipple.name} · run timing`; points = rippleTrace(source, selectedRipple.name); }
-  else if (pond) { title = `${pond.name} · ${pond.isApp ? 'data timing' : 'run timing'}`; points = pondTrace(source); }
+  if (selectedRipple) {
+    title = `${selectedRipple.name} · ${effectiveMode === 'timing' ? 'run timing' : 'resources'}`;
+    points = rippleTrace(source, selectedRipple.name);
+  } else if (pond) {
+    title = `${pond.name} · ${effectiveMode === 'timing' ? (pond.isApp ? 'data timing' : 'run timing') : 'resources'}`;
+    points = pondTrace(source);
+  }
+
+  const resourcePondId = pond && !pond.isSpout ? pond.id : null;
 
   return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', padding: 14, boxSizing: 'border-box', overflowY: 'auto', background: '#15151a' }}>
-      <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 8, flexShrink: 0 }}>
-        <span style={{ flex: 1, minWidth: 0, fontSize: 10, fontWeight: 700, color: '#52525b', letterSpacing: '0.1em', textTransform: 'uppercase', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-          {title ?? 'Run timing'}
-        </span>
-        {points && (
-          <span style={{ fontSize: 10, color: '#3f3f46', whiteSpace: 'nowrap' }}>
-            {rangeActive ? `${points.length} in range` : `last ${points.length}`}
+    <div style={{
+      height: compactMobile ? 'auto' : '100%',
+      display: 'flex',
+      flexDirection: 'column',
+      padding: compactMobile ? 0 : 14,
+      boxSizing: 'border-box',
+      overflowY: compactMobile ? 'visible' : 'auto',
+      background: compactMobile ? 'transparent' : '#0b0e14',
+      fontFamily: SANS,
+    }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8, flexShrink: 0 }}>
+        {canShowTiming ? (
+          <div style={{ display: 'inline-flex', gap: 4 }}>
+            <button type="button" onClick={() => setMode('timing')} style={panelTabBtn(effectiveMode === 'timing')}>Timing</button>
+            <button type="button" onClick={() => setMode('resources')} style={panelTabBtn(effectiveMode === 'resources')}>Resources</button>
+          </div>
+        ) : (
+          <span style={{ fontSize: 10.5, fontWeight: 600, color: '#94a3b8', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
+            Catchment · Resources
           </span>
         )}
-        {active && (
+        <span style={{ flex: 1 }} />
+        {effectiveMode === 'timing' && points && (
+          <span style={{ fontSize: 10, fontFamily: MONO, color: '#64748b', whiteSpace: 'nowrap' }}>
+            {rangeActive ? `${points.length}` : `${points.length}`}
+          </span>
+        )}
+        {effectiveMode === 'timing' && active && (
           <button
+            type="button"
             onClick={() => setRangeOpen((v) => !v)}
             disabled={rangeActive}
             title={rangeActive ? 'Clear the bounds to hide the range' : 'Show runs from a time range'}
-            style={{ background: 'transparent', border: 'none', padding: 0, fontSize: 10, fontFamily: 'inherit',
-                     color: showRange ? THEME_BRAND : '#71717a', cursor: rangeActive ? 'default' : 'pointer' }}
+            style={{ background: 'transparent', border: 'none', padding: 0, fontSize: 10.5, fontFamily: SANS, fontWeight: 500,
+                     color: showRange ? THEME_BRAND : '#7e8ea3', cursor: rangeActive ? 'default' : 'pointer' }}
           >
             range
           </button>
         )}
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          title="Expand chart"
+          aria-label="Expand chart"
+          style={{
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+            width: 22, height: 22, borderRadius: 5,
+            background: 'rgba(203, 213, 225, 0.05)',
+            border: '1px solid rgba(203, 213, 225, 0.12)',
+            color: '#94a3b8', cursor: 'pointer', flexShrink: 0,
+          }}
+        >
+          <ExpandIcon />
+        </button>
       </div>
-      {active && showRange && (
+      {effectiveMode === 'timing' && active && showRange && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <span style={{ width: 26, fontSize: 10, color: '#52525b' }}>from</span>
@@ -893,15 +1207,219 @@ export function TracePanel() {
           </div>
         </div>
       )}
-      {points ? (
+      {effectiveMode === 'timing' && points ? (
         <>
-          <RunTrace points={points} app={!selectedRipple && !!pond?.isApp} />
+          <RunTrace points={points} app={!selectedRipple && !!pond?.isApp} width={compactMobile ? 280 : 256} />
           {showRange && !rangeActive && selectedPondRuns.length > RUN_CAP && (
             <div style={{ fontSize: 10, color: '#3f3f46', marginTop: 4 }}>Set a bound for older runs.</div>
           )}
         </>
       ) : (
-        <div style={{ fontSize: 12, color: '#52525b', margin: 'auto', textAlign: 'center' }}>Select a Pond or Ripple</div>
+        <ResourceChart
+          pondId={resourcePondId}
+          runs={source}
+          width={compactMobile ? 280 : 256}
+          pondMode={pondResMode}
+          onPondModeChange={setPondResMode}
+          catchmentMode={catchmentResMode}
+          onCatchmentModeChange={setCatchmentResMode}
+        />
+      )}
+      {expanded && (
+        <ChartModal
+          title={title}
+          mode={effectiveMode}
+          setMode={setMode}
+          canShowTiming={canShowTiming}
+          pondId={resourcePondId}
+          points={points}
+          isApp={!selectedRipple && !!pond?.isApp}
+          runs={source}
+          pondResMode={pondResMode}
+          setPondResMode={setPondResMode}
+          catchmentResMode={catchmentResMode}
+          setCatchmentResMode={setCatchmentResMode}
+          onClose={() => setExpanded(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+// Default Sidebar overview when nothing is selected: terse Catchment health + 1-click jump links.
+function CatchmentOverview() {
+  const ponds = useLiveStore((s) => s.ponds);
+  const pondViews = useLiveStore((s) => s.pondViews);
+  const refreshes = useLiveStore((s) => s.refreshes);
+  const taps = useLiveStore((s) => s.taps);
+  const jumpToPond = useLiveStore((s) => s.jumpToPond);
+
+  const pondList = useMemo(() => Object.values(ponds), [ponds]);
+  const pipelines = useMemo(() => computePipelines(ponds), [ponds]);
+
+  const active = useMemo(() => {
+    const failed: Pond[] = [];
+    const blocked: Pond[] = [];
+    for (const p of pondList) {
+      const st = pondViews[p.id]?.status;
+      if (st === 'failed' || st === 'killed') failed.push(p);
+      else if (st === 'blocked') blocked.push(p);
+    }
+    return { failed, blocked };
+  }, [pondList, pondViews]);
+
+  const scheduled = useMemo(() => {
+    const out: { pond: Pond; label: string }[] = [];
+    for (const p of pondList) {
+      for (const r of refreshes[p.id] ?? []) out.push({ pond: p, label: r.name });
+      for (const t of taps[p.id] ?? []) out.push({ pond: p, label: `Tap: ${t.name}` });
+    }
+    return out;
+  }, [pondList, refreshes, taps]);
+
+  const jumpRow = (p: Pond, dotColor: string, right?: string) => (
+    <button
+      key={`${p.id}-${right ?? ''}`}
+      type="button"
+      className="ds-link-row"
+      onClick={() => jumpToPond(p.id)}
+      style={{
+        width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+        padding: '5px 7px', margin: '0 -7px 2px', borderRadius: 6, border: 'none', background: 'transparent',
+        color: '#d4d4d8', cursor: 'pointer', fontSize: 12, fontFamily: SANS, textAlign: 'left',
+      }}
+    >
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+        <span style={{ width: 6, height: 6, borderRadius: '50%', background: dotColor, flexShrink: 0 }} />
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }}>{p.name}</span>
+      </span>
+      {right && <span style={{ fontSize: 10.5, fontFamily: MONO, color: '#71717a', flexShrink: 0 }}>{right}</span>}
+    </button>
+  );
+
+  if (pondList.length === 0) {
+    return <div style={{ fontSize: 12, color: '#71717a', lineHeight: 1.6 }}>No Ponds deployed yet.</div>;
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+        <div style={{ background: '#111114', border: '1px solid rgba(255,255,255,0.07)', borderRadius: 8, padding: '8px 10px' }}>
+          <div style={{ fontSize: 10, color: '#71717a', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Ponds</div>
+          <div style={{ fontSize: 18, fontWeight: 600, fontFamily: MONO, color: '#fafafa', marginTop: 2 }}>{pondList.length}</div>
+        </div>
+        <div style={{ background: '#111114', border: '1px solid rgba(255,255,255,0.07)', borderRadius: 8, padding: '8px 10px' }}>
+          <div style={{ fontSize: 10, color: '#71717a', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Pipelines</div>
+          <div style={{ fontSize: 18, fontWeight: 600, fontFamily: MONO, color: '#fafafa', marginTop: 2 }}>{pipelines.length}</div>
+        </div>
+      </div>
+
+      {(active.failed.length > 0 || active.blocked.length > 0) && (
+        <div>
+          <Label>Attention</Label>
+          {active.failed.map((p) => jumpRow(p, THEME_DANGER, 'failed'))}
+          {active.blocked.map((p) => jumpRow(p, THEME_BLOCKED, 'blocked'))}
+        </div>
+      )}
+
+      {scheduled.length > 0 && (
+        <div>
+          <Label>Active Refreshes & Taps</Label>
+          {scheduled.slice(0, 10).map((s) => jumpRow(s.pond, THEME_DEMAND, s.label))}
+        </div>
+      )}
+
+      <div style={{ fontSize: 11.5, color: '#52525b', lineHeight: 1.5, borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 12 }}>
+        Click a Pond to inspect, right-click for quick actions, or press <code style={{ fontFamily: MONO, color: '#a1a1aa' }}>/</code> to jump.
+      </div>
+    </div>
+  );
+}
+
+// Detailed telemetry for the selected Pond (kept off the canvas node face to keep the DAG scannable).
+function PondStatsGrid({ pondId, runs }: { pondId: string; runs: PondRun[] }) {
+  const view = useLiveStore((s) => s.pondViews[pondId]);
+  const info = useLiveStore((s) => s.pondInfo[pondId]);
+  const running = view?.status === 'running';
+  const now = useSmoothNow(running);
+  if (!view) return null;
+
+  const activeRun = running ? runs.find((r) => r.status === 'running' && r.startedAt) : null;
+  const startedMs = view.startedAt ?? (activeRun?.startedAt ? parseTs(activeRun.startedAt) : null);
+  const elapsedMs = running && startedMs != null ? Math.max(0, now - startedMs) : null;
+  const elapsedText = elapsedMs !== null ? `${(elapsedMs / 1000).toFixed(elapsedMs < 10_000 ? 1 : 0)}s` : null;
+  const statusAccent = stateColor(view);
+  const inFlight = Math.max(0, view.runsStarted - view.runsCompleted);
+
+  const cell: React.CSSProperties = {
+    background: '#111114',
+    border: '1px solid rgba(255, 255, 255, 0.07)',
+    borderRadius: 7,
+    padding: '7px 9px',
+    minWidth: 0,
+  };
+  const kLabel: React.CSSProperties = {
+    fontSize: 9.5,
+    fontWeight: 600,
+    color: '#71717a',
+    textTransform: 'uppercase',
+    letterSpacing: '0.06em',
+    marginBottom: 3,
+  };
+  const val: React.CSSProperties = {
+    fontSize: 12,
+    fontFamily: MONO,
+    color: '#e4e4e7',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  };
+
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginTop: 10 }}>
+      <div style={cell}>
+        <div style={kLabel}>Status</div>
+        <div style={{ ...val, color: view.status === 'idle' ? '#a1a1aa' : statusAccent, fontWeight: 600 }}>
+          {view.status}{elapsedText ? ` · ${elapsedText}` : ''}
+        </div>
+      </div>
+      <div style={cell}>
+        <div style={kLabel}>Freshness</div>
+        <div style={val}>
+          <FreshnessAge ts={view.endF} suffix=" old" />
+        </div>
+      </div>
+      <div style={cell}>
+        <div style={kLabel}>Runs</div>
+        <div style={val}>
+          {view.runsCompleted}{inFlight > 0 ? ` (+${inFlight})` : ''}
+        </div>
+      </div>
+      <div style={cell}>
+        <div style={kLabel}>Demand</div>
+        <div style={{ ...val, color: view.demandF !== null ? THEME_DEMAND : '#52525b' }}>
+          {view.demandF !== null ? <>≤<FreshnessAge ts={view.demandF} /></> : 'none'}
+        </div>
+      </div>
+      {info?.memory && (info.memory.effectiveBytes != null || info.memory.slots > 0) && (
+        <div style={{ ...cell, gridColumn: '1 / -1', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+          <span style={{ ...kLabel, marginBottom: 0 }}>Memory</span>
+          <span style={{ ...val, fontSize: 11, color: '#cbd5e1' }}>
+            {info.memory.effectiveBytes != null
+              ? formatBytes(info.memory.effectiveBytes)
+              : info.memory.slotBytes
+                ? formatBytes(Math.max(256_000_000, Math.round(info.memory.slots * info.memory.slotBytes)))
+                : 'default'}
+            {info.memory.of > 0 && (
+              <span style={{ color: '#64748b' }}>
+                {' · '}
+                {info.memory.slots > 0
+                  ? `${formatSlots(info.memory.slots)}/${info.memory.of} held`
+                  : `${formatSlots(info.memory.need)}/${info.memory.of} ${slotsWord(info.memory.need)}`}
+              </span>
+            )}
+          </span>
+        </div>
       )}
     </div>
   );
@@ -913,11 +1431,13 @@ export function Sidebar({ mobile = false, short = false }: { mobile?: boolean; s
   const pondViews = useLiveStore((s) => s.pondViews);
   const rippleViews = useLiveStore((s) => s.rippleViews);
   const pondInfo = useLiveStore((s) => s.pondInfo);
-  const now = useLiveStore((s) => s.now);
   const selectedPondRuns = useLiveStore((s) => s.selectedPondRuns);
 
   const selectedPondId = useLiveStore((s) => s.selectedPondId);
   const selectedRippleId = useLiveStore((s) => s.selectedRippleId);
+  const jumpToPond = useLiveStore((s) => s.jumpToPond);
+  const jumpToRipple = useLiveStore((s) => s.jumpToRipple);
+  const openDataViewer = useLiveStore((s) => s.openDataViewer);
 
   const wake = useLiveStore((s) => s.wake);
   const sleep = useLiveStore((s) => s.sleep);
@@ -925,32 +1445,24 @@ export function Sidebar({ mobile = false, short = false }: { mobile?: boolean; s
   const kill = useLiveStore((s) => s.kill);
   const clearFailure = useLiveStore((s) => s.clearFailure);
 
-  // Access level gates the action surface (the backend enforces it too — this just avoids dead buttons).
-  // read: status/history/data only · demand: + Refreshes · full: + Control/Windows/Failures.
   const accessLevel = useLiveStore((s) => s.accessLevel);
   const canDemand = atLeast(accessLevel, 'demand');
   const canControl = atLeast(accessLevel, 'full');
 
-  // The Options modal (retry budgets, Compute, Spouts, Alerts, Lineage) — opened by the Options bar
-  // beneath the always-visible sections.
   const [optionsOpen, setOptionsOpen] = useState(false);
 
   const selectedPond = selectedPondId ? ponds[selectedPondId] : null;
   const selectedRipple = selectedRippleId ? ripples[selectedRippleId] : null;
   const isInlet = selectedPond ? selectedPond.sources.length === 0 : false;
   const selectedInfo = selectedPondId ? pondInfo[selectedPondId] : undefined;
-  // Failed/killed/blocked all refuse demand (only Control/Clear recover them), so the Refresh section shows
-  // the reason in place of its controls.
   const halted = !!selectedInfo && (selectedInfo.isFailed || selectedInfo.isKilled || selectedInfo.isBlocked);
 
-  // Mobile: the sidebar is a collapsible bottom sheet; a short screen (a phone held landscape) folds it into a
-  // strip at the right. Selecting a node opens either (state adjusted during render, like the budget inputs above).
   const [collapsed, setCollapsed] = useState(true);
   const selectionKey = selectedRippleId ?? selectedPondId;
   const [prevSelectionKey, setPrevSelectionKey] = useState(selectionKey);
   if (selectionKey !== prevSelectionKey) {
     setPrevSelectionKey(selectionKey);
-    setOptionsOpen(false); // a new selection closes a stale Options modal
+    setOptionsOpen(false);
     if ((mobile || short) && selectionKey) setCollapsed(false);
   }
 
@@ -963,12 +1475,12 @@ export function Sidebar({ mobile = false, short = false }: { mobile?: boolean; s
     <>
       {!selectedPond && !selectedRipple && (
         <>
-          <div style={{ fontSize: 12, color: '#71717a', lineHeight: 1.6 }}>
-            Select a Pond or Ripple
-          </div>
-          <div style={{ fontSize: 12, color: '#71717a', lineHeight: 1.6 }}>
-            (deployed from CLI)
-          </div>
+          <CatchmentOverview />
+          {mobile && (
+            <Section>
+              <TracePanel compactMobile />
+            </Section>
+          )}
         </>
       )}
 
@@ -981,43 +1493,53 @@ export function Sidebar({ mobile = false, short = false }: { mobile?: boolean; s
       {/* Pond selected */}
       {selectedPond && !selectedRippleId && !selectedPond.isApp && (
         <>
-          <Section>
-            {/* The Pond name is the sidebar's headline — prominent, and shown verbatim (not upper-cased).
-                The kind is implied (and shown on the meta line below), so it needs no label here. */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-              {selectedPond.dbt && <DbtIcon size={20} />}
-              <span style={{ fontSize: 18, fontWeight: 700, color: '#f4f4f5', lineHeight: 1.2, wordBreak: 'break-word', minWidth: 0 }}>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+              {selectedPond.dbt && <DbtIcon size={18} />}
+              <span style={{ fontSize: 17, fontWeight: 600, color: '#fafafa', letterSpacing: '-0.02em', lineHeight: 1.25, wordBreak: 'break-word', minWidth: 0 }}>
                 {selectedPond.isSpout
                   ? selectedPond.name.split('#').slice(1).join('#') || selectedPond.name
                   : selectedPond.name}
               </span>
             </div>
-            <div style={{ fontSize: 11, color: '#71717a', marginBottom: 8, lineHeight: 1.7 }}>
-              <div>
-                {selectedPond.isSpout ? 'egress' : (pondInfo[selectedPond.id]?.kind ?? 'pond')}
-                {!selectedPond.isSpout && (
-                  <>
-                    <span style={{ color: '#52525b' }}> · </span>
-                    v<span style={{ color: '#a1a1aa' }}>{pondInfo[selectedPond.id]?.version ?? '—'}</span>
-                  </>
-                )}
-              </div>
-              <div>
-                Runs: <span style={{ color: '#a1a1aa' }}>{pondViews[selectedPond.id]?.runsCompleted ?? 0}</span>
-                <span style={{ color: '#52525b' }}> · </span>
-                fresh <span style={{ color: '#a1a1aa' }}>{formatAge(pondViews[selectedPond.id]?.endF ?? 0, now)}</span> old
-              </div>
+            <div style={{ fontSize: 11, fontFamily: MONO, color: '#71717a' }}>
+              {selectedPond.isSpout ? 'egress' : (pondInfo[selectedPond.id]?.kind ?? 'pond')}
+              {!selectedPond.isSpout && (
+                <>
+                  <span style={{ color: '#3f3f46' }}> · </span>
+                  v<span style={{ color: '#a1a1aa' }}>{pondInfo[selectedPond.id]?.version ?? '—'}</span>
+                </>
+              )}
             </div>
 
-            {selectedPond.sources.length > 0 && (
-              <div style={{ marginTop: 8 }}>
-                <Label>Sources</Label>
-                {selectedPond.sources.map((sid) => (
-                  <div key={sid} style={{ fontSize: 12, color: '#a1a1aa', marginBottom: 3 }}>{ponds[sid]?.name ?? sid}</div>
-                ))}
-              </div>
+            {!selectedPond.isSpout && <PondStatsGrid pondId={selectedPond.id} runs={selectedPondRuns} />}
+
+            {!selectedPond.isSpout && (selectedInfo?.hasTables || selectedInfo?.hasObjects) && (
+              <button
+                type="button"
+                onClick={() => openDataViewer(selectedPond.id)}
+                style={{
+                  marginTop: 10,
+                  width: '100%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                  background: `${THEME_BRAND}14`,
+                  border: `1px solid ${THEME_BRAND}55`,
+                  borderRadius: 6,
+                  padding: '8px 12px',
+                  color: THEME_BRAND,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  fontFamily: SANS,
+                }}
+              >
+                <TableIcon /> View Data
+              </button>
             )}
-          </Section>
+          </div>
 
           {/* A Spout is a real node but its surface is its own (egress destination + the standing-Wake
               control), so it replaces the Pond's Refresh/Control/Windows sections. */}
@@ -1026,16 +1548,7 @@ export function Sidebar({ mobile = false, short = false }: { mobile?: boolean; s
           ) : (
           <>
 
-          {/* Windows (Inlet ponds only) */}
-          {isInlet && (
-            <Section>
-              <Label>Windows</Label>
-              <WindowEditor pond={selectedPond} readOnly={!canControl} />
-            </Section>
-          )}
-
-          {/* Refresh — or, while halted, the reason (a Refresh has no effect). The failure reason is read-level
-              (shown to all); refreshing is demand+. A read user on a healthy Pond sees the recurring Refreshes. */}
+          {/* Refresh immediately after View Data so it is right there on tap (especially on mobile). */}
           <Section>
             <Label>Refresh</Label>
             {halted ? (
@@ -1044,6 +1557,44 @@ export function Sidebar({ mobile = false, short = false }: { mobile?: boolean; s
               <RefreshEditor pond={selectedPond} canDemand={canDemand} />
             )}
           </Section>
+
+          {selectedPond.sources.length > 0 && (
+            <Section>
+              <Label>Sources</Label>
+              {selectedPond.sources.map((sid) => {
+                const sv = pondViews[sid];
+                return (
+                  <button
+                    key={sid}
+                    type="button"
+                    className="ds-link-row"
+                    onClick={() => jumpToPond(sid)}
+                    style={{
+                      width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+                      fontSize: 12, color: '#d4d4d8', background: 'transparent', border: 'none', borderRadius: 5,
+                      padding: '4px 6px', margin: '0 -6px 2px', cursor: 'pointer', fontFamily: SANS, textAlign: 'left',
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                      <span style={{ width: 6, height: 6, borderRadius: '50%', background: sv && sv.status !== 'idle' ? stateColor(sv) : '#3f3f46', flexShrink: 0 }} />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ponds[sid]?.name ?? sid}</span>
+                    </span>
+                    <span style={{ fontFamily: MONO, fontSize: 10.5, color: '#71717a', flexShrink: 0 }}>
+                      <FreshnessAge ts={sv?.endF ?? 0} />
+                    </span>
+                  </button>
+                );
+              })}
+            </Section>
+          )}
+
+          {/* Windows (Inlet ponds only) */}
+          {isInlet && (
+            <Section>
+              <Label>Windows</Label>
+              <WindowEditor pond={selectedPond} readOnly={!canControl} />
+            </Section>
+          )}
 
           {/* Control: Force/Wake (go) and Sleep/Kill (stop) lifecycle on the Duck. Full only. */}
           {canControl && (
@@ -1083,10 +1634,10 @@ export function Sidebar({ mobile = false, short = false }: { mobile?: boolean; s
             </button>
           </div>
 
-          {/* Desktop shows run timing in the bottom-right quadrant (TracePanel); mobile keeps it here. */}
+          {/* Desktop shows run timing & resources in the bottom-right quadrant (TracePanel); mobile keeps it here. */}
           {mobile && (
             <Section>
-              <RunTrace points={pondTrace(selectedPondRuns.slice(0, RUN_CAP))} />
+              <TracePanel compactMobile />
             </Section>
           )}
 
@@ -1098,14 +1649,24 @@ export function Sidebar({ mobile = false, short = false }: { mobile?: boolean; s
       {/* Ripple selected */}
       {selectedRipple && (
         <>
-          <Section>
-            <Label>Ripple: {selectedRipple.name}</Label>
-            <div style={{ fontSize: 11, color: '#71717a', marginBottom: 8, lineHeight: 1.7 }}>
-              <div>in <span style={{ color: '#a1a1aa' }}>{ponds[selectedRipple.pondId]?.name ?? selectedRipple.pondId}</span></div>
+          <div>
+            <Label>Ripple</Label>
+            <div style={{ fontSize: 16, fontWeight: 600, color: '#fafafa', marginBottom: 6 }}>{selectedRipple.name}</div>
+            <div style={{ fontSize: 11.5, color: '#71717a', marginBottom: 10, lineHeight: 1.7 }}>
               <div>
-                Runs: <span style={{ color: '#a1a1aa' }}>{rippleViews[selectedRipple.id]?.runsCompleted ?? 0}</span>
-                <span style={{ color: '#52525b' }}> · </span>
-                fresh <span style={{ color: '#a1a1aa' }}>{formatAge(rippleViews[selectedRipple.id]?.endF ?? 0, now)}</span> old
+                in{' '}
+                <button
+                  type="button"
+                  onClick={() => jumpToPond(selectedRipple.pondId)}
+                  style={{ background: 'none', border: 'none', padding: 0, color: THEME_BRAND, cursor: 'pointer', font: 'inherit' }}
+                >
+                  {ponds[selectedRipple.pondId]?.name ?? selectedRipple.pondId}
+                </button>
+              </div>
+              <div style={{ fontFamily: MONO, fontSize: 11 }}>
+                Runs: <span style={{ color: '#d4d4d8' }}>{rippleViews[selectedRipple.id]?.runsCompleted ?? 0}</span>
+                <span style={{ color: '#3f3f46' }}> · </span>
+                fresh <span style={{ color: '#d4d4d8' }}><FreshnessAge ts={rippleViews[selectedRipple.id]?.endF ?? 0} /></span> old
               </div>
             </div>
 
@@ -1113,11 +1674,23 @@ export function Sidebar({ mobile = false, short = false }: { mobile?: boolean; s
               <div style={{ marginBottom: 4 }}>
                 <Label>Parents</Label>
                 {selectedRipple.parents.map((pid) => (
-                  <div key={pid} style={{ fontSize: 12, color: '#a1a1aa', marginBottom: 3 }}>{ripples[pid]?.name ?? pid}</div>
+                  <button
+                    key={pid}
+                    type="button"
+                    className="ds-link-row"
+                    onClick={() => jumpToRipple(pid)}
+                    style={{
+                      width: '100%', display: 'block', fontSize: 12, color: '#d4d4d8', background: 'transparent',
+                      border: 'none', borderRadius: 5, padding: '4px 6px', margin: '0 -6px 2px', cursor: 'pointer',
+                      fontFamily: SANS, textAlign: 'left',
+                    }}
+                  >
+                    {ripples[pid]?.name ?? pid}
+                  </button>
                 ))}
               </div>
             )}
-          </Section>
+          </div>
 
           {mobile && (
             <Section>
@@ -1139,23 +1712,23 @@ export function Sidebar({ mobile = false, short = false }: { mobile?: boolean; s
       <div
         className="ds-sidebar"
         style={{
-          background: '#15151a',
-          borderTop: '1px solid #27272a',
+          background: '#0b0e14',
+          borderTop: '1px solid rgba(203, 213, 225, 0.1)',
           flexShrink: 0,
           display: 'flex',
           flexDirection: 'column',
           maxHeight: '46dvh',
           color: '#e4e4e7',
-          fontFamily: 'inherit',
+          fontFamily: SANS,
         }}
       >
         <div
           onClick={() => setCollapsed((v) => !v)}
-          style={{ display: 'flex', alignItems: 'center', padding: '8px 14px', cursor: 'pointer', userSelect: 'none', flexShrink: 0 }}
+          style={{ display: 'flex', alignItems: 'center', padding: '9px 14px', cursor: 'pointer', userSelect: 'none', flexShrink: 0 }}
         >
-          <span style={{ fontSize: 11, fontWeight: 700, color: '#a1a1aa', letterSpacing: '0.08em' }}>
-            {collapsed ? '▸' : '▾'} CATCHMENT
-            {headerContext && <span style={{ color: '#52525b', fontWeight: 400, marginLeft: 8 }}>{headerContext}</span>}
+          <span style={{ fontSize: 11, fontWeight: 600, color: '#a1a1aa', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
+            {collapsed ? '▸' : '▾'} Catchment
+            {headerContext && <span style={{ color: '#71717a', fontWeight: 400, marginLeft: 8, textTransform: 'none', letterSpacing: 0 }}>{headerContext}</span>}
           </span>
         </div>
         {!collapsed && <div style={{ overflowY: 'auto', padding: '0 14px 14px' }}>{content}</div>}
@@ -1164,13 +1737,13 @@ export function Sidebar({ mobile = false, short = false }: { mobile?: boolean; s
   }
 
   const fold = { background: 'transparent', border: 'none', color: '#a1a1aa', fontSize: 18, cursor: 'pointer',
-    fontFamily: 'inherit', padding: '6px 10px' } as const;
+    fontFamily: SANS, padding: '6px 10px' } as const;
   if (short && collapsed) {
     return (
       <div
         onClick={() => setCollapsed(false)}
         title="Show the sidebar"
-        style={{ width: 30, minWidth: 30, background: '#15151a', borderLeft: '1px solid #27272a', cursor: 'pointer',
+        style={{ width: 30, minWidth: 30, background: '#0d0d10', borderLeft: '1px solid rgba(255, 255, 255, 0.08)', cursor: 'pointer',
           display: 'flex', justifyContent: 'center', paddingTop: 10 }}
       >
         <span style={{ ...fold, padding: 0 }}>‹</span>
@@ -1185,14 +1758,14 @@ export function Sidebar({ mobile = false, short = false }: { mobile?: boolean; s
         position: 'relative',
         width: 320,
         minWidth: 320,
-        background: '#15151a',
-        borderLeft: '1px solid #27272a',
+        background: '#0b0e14',
+        borderLeft: '1px solid rgba(203, 213, 225, 0.1)',
         padding: 18,
         display: 'flex',
         flexDirection: 'column',
         overflowY: 'auto',
         color: '#e4e4e7',
-        fontFamily: 'inherit',
+        fontFamily: SANS,
       }}
     >
       {short && (

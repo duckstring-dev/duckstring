@@ -210,8 +210,8 @@ export function AlertsMenu({ onClose }: { onClose: () => void }) {
 
   return (
     <div style={{
-      marginTop: 8, background: '#15151a', border: '1px solid #27272a', borderRadius: 8, padding: '9px 12px',
-      fontFamily: 'ui-monospace, SFMono-Regular, monospace', width: 300, maxWidth: '90vw',
+      marginTop: 8, background: '#0f131b', border: '1px solid rgba(203, 213, 225, 0.14)', borderRadius: 8, padding: '10px 12px',
+      fontFamily: "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif", width: 300, maxWidth: '90vw',
     }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
         <span style={{ fontSize: 10, fontWeight: 700, color: '#a1a1aa', letterSpacing: '0.08em' }}>ALERTS</span>

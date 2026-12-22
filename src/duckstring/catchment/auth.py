@@ -33,14 +33,24 @@ import secrets
 import sqlite3
 from dataclasses import dataclass
 from enum import IntEnum
+from urllib.parse import urlsplit
 
 from fastapi import Depends, HTTPException, Request
 
 from ..trickle_io import first_row
 from .db import locked
 
-# Routes that need no credential at all (parity with the old open `/api/health`).
-PUBLIC_PATHS = {"/api/health"}
+# Routes that need no credential at all (parity with the old open `/api/health`). `/api/session` checks the key it
+# is given itself.
+PUBLIC_PATHS = {"/api/health", "/api/session"}
+
+# The web UI's sign-in (routes/session.py): an httponly cookie holding the key, scoped to the API's own path, so no
+# script on the origin can read it (an App's included: Apps share the UI's origin). A request may use it only with
+# UI_HEADER (which a cross-site form can't send) and not from a page under /apps/. Neither stops an App's script on
+# this origin from calling the API while someone is signed in; they keep the key from leaving the browser and stop
+# casual use (the author's call, 2026-12-17: separate origins are the only real boundary, left to the host).
+SESSION_COOKIE = "duckstring_session"
+UI_HEADER = "x-duckstring-ui"
 
 
 class Level(IntEnum):
@@ -167,6 +177,26 @@ def _extract_token(request: Request) -> str:
     return supplied or request.headers.get("x-duck-token", "")
 
 
+def ui_request(request: Request) -> bool:
+    """Whether a request may use the UI's session cookie: it carries UI_HEADER and wasn't sent from an App's page."""
+    if request.headers.get(UI_HEADER) != "1":
+        return False
+    referer = urlsplit(request.headers.get("referer", "")).path
+    return not referer.startswith("/apps/")
+
+
+def _session_key(request: Request) -> str:
+    cookie = request.cookies.get(SESSION_COOKIE, "")
+    return cookie if cookie and ui_request(request) else ""
+
+
+def by_session(request: Request) -> bool:
+    """Whether the request signed in with the UI's session cookie (no other credential), on a Catchment with keys."""
+    state = request.app.state
+    return (not _extract_token(request) and bool(_session_key(request))
+            and auth_configured(getattr(state, "db", None), getattr(state, "api_key", None)))
+
+
 def get_principal(request: Request) -> Principal:
     """Resolve the caller from the request headers + the Catchment's keys. Cached per request by
     FastAPI (the level guards depend on it), so the key lookup runs once."""
@@ -174,7 +204,7 @@ def get_principal(request: Request) -> Principal:
     con: sqlite3.Connection | None = getattr(state, "db", None)
     api_key: str | None = getattr(state, "api_key", None)
     duck_token: str | None = getattr(state, "duck_token", None)
-    supplied = _extract_token(request)
+    supplied = _extract_token(request) or _session_key(request)
 
     if duck_token and supplied and secrets.compare_digest(supplied, duck_token):
         return Principal(level=None, is_duck=True)

@@ -2,9 +2,13 @@
 
 import { useEffect, useState } from 'react';
 import { fetchRunReports, type RunReports } from '@/lib/api';
+import { formatBytes, formatCpu } from '@/lib/resources';
 import { useLiveStore, parseTs, THEME_AMBER, THEME_DANGER } from '@/lib/store';
 import type { PondRun, RippleRun } from '@/lib/types';
 import { clock, durationOf, STATUS_COLOR } from './RunHistory';
+
+const SANS = "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+const MONO = "ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace";
 
 interface RunError {
   source: string;
@@ -12,36 +16,37 @@ interface RunError {
   traceback: string | null;
 }
 
-// One failure, attributed to its source (a Ripple by name, or a Pond-level cause), with its traceback.
 function ErrorBox({ source, message, traceback }: RunError) {
   return (
     <div
       style={{
         marginBottom: 6,
-        padding: '6px 8px',
+        padding: '8px 10px',
         background: `${THEME_DANGER}12`,
-        border: `1px solid ${THEME_DANGER}40`,
-        borderRadius: 4,
-        fontSize: 11,
+        border: `1px solid ${THEME_DANGER}44`,
+        borderRadius: 6,
+        fontSize: 12,
         lineHeight: 1.5,
         whiteSpace: 'pre-wrap',
         wordBreak: 'break-word',
       }}
     >
       <div>
-        <span style={{ color: THEME_DANGER, fontWeight: 700 }}>{source}</span>
-        <span style={{ color: '#52525b' }}> · </span>
+        <span style={{ color: THEME_DANGER, fontWeight: 600 }}>{source}</span>
+        <span style={{ color: '#64748b' }}> · </span>
         <span style={{ color: '#fca5a5' }}>{message}</span>
       </div>
       {traceback && (
         <pre
           style={{
-            margin: '6px 0 0',
-            padding: '6px 8px',
-            background: '#000',
-            borderRadius: 3,
-            color: '#9ca3af',
-            fontSize: 10,
+            margin: '8px 0 0',
+            padding: '8px 10px',
+            background: '#07090c',
+            border: '1px solid rgba(203, 213, 225, 0.08)',
+            borderRadius: 5,
+            color: '#94a3b8',
+            fontFamily: MONO,
+            fontSize: 10.5,
             lineHeight: 1.45,
             overflowX: 'auto',
             whiteSpace: 'pre',
@@ -54,8 +59,6 @@ function ErrorBox({ source, message, traceback }: RunError) {
   );
 }
 
-// Errors for a run, attributed to their source. Ripple errors win (one per failed attempt, named);
-// only a genuine Pond-level failure (no Ripple errored) shows the Pond Run's own error.
 function runErrors(run: PondRun): RunError[] {
   const rippleErrs = (run.ripples ?? [])
     .filter((r) => r.error)
@@ -69,9 +72,9 @@ function runErrors(run: PondRun): RunError[] {
 }
 
 function StatusPill({ status }: { status: string }) {
-  const c = STATUS_COLOR[status] ?? '#71717a';
+  const c = STATUS_COLOR[status] ?? '#7e8ea3';
   return (
-    <span style={{ color: c, border: `1px solid ${c}`, background: `${c}1a`, borderRadius: 4, padding: '1px 8px', fontSize: 11, fontWeight: 700, letterSpacing: '0.04em' }}>
+    <span style={{ color: c, border: `1px solid ${c}88`, background: `${c}18`, borderRadius: 5, padding: '2px 8px', fontSize: 11, fontWeight: 600 }}>
       {status}
     </span>
   );
@@ -82,10 +85,10 @@ function PersistField({ p }: { p: NonNullable<import('../lib/types').PondRun['pe
   const dur = durationOf(p.startedAt, p.finishedAt);
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-      <span style={{ fontSize: 9, fontWeight: 700, color: '#52525b', letterSpacing: '0.1em', textTransform: 'uppercase' }}>
+      <span style={{ fontSize: 10, fontWeight: 600, color: '#64748b', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
         Persisted
       </span>
-      <span style={{ fontSize: 12, color: ok ? '#4ade80' : '#f87171' }}>
+      <span style={{ fontSize: 12, fontFamily: MONO, color: ok ? '#4ade80' : '#f87171' }}>
         {ok ? `✓ ${dur || 'done'}` : `✗ ${p.error || 'failed'}`}
       </span>
     </div>
@@ -95,13 +98,12 @@ function PersistField({ p }: { p: NonNullable<import('../lib/types').PondRun['pe
 function Field({ label, value }: { label: string; value: string }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-      <span style={{ fontSize: 9, fontWeight: 700, color: '#52525b', letterSpacing: '0.1em', textTransform: 'uppercase' }}>{label}</span>
-      <span style={{ fontSize: 12, color: '#d4d4d8' }}>{value}</span>
+      <span style={{ fontSize: 10, fontWeight: 600, color: '#64748b', letterSpacing: '0.06em', textTransform: 'uppercase' }}>{label}</span>
+      <span style={{ fontSize: 12, fontFamily: MONO, color: '#e2e8f0' }}>{value}</span>
     </div>
   );
 }
 
-// Freshness F as a date+time (it's the Run's identity; may be in the future for windowed Inlets).
 function freshness(iso: string): string {
   const d = new Date(parseTs(iso));
   const p = (n: number) => String(n).padStart(2, '0');
@@ -109,17 +111,17 @@ function freshness(iso: string): string {
 }
 
 function RippleLine({ r, isRetry }: { r: RippleRun; isRetry: boolean }) {
-  const c = STATUS_COLOR[r.status] ?? '#71717a';
+  const c = STATUS_COLOR[r.status] ?? '#7e8ea3';
   const dur = durationOf(r.startedAt, r.finishedAt);
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '3px 0', paddingLeft: isRetry ? 16 : 0, borderBottom: '1px solid #161619' }}>
-      <span style={{ width: 7, height: 7, borderRadius: '50%', background: c, flexShrink: 0 }} />
-      <span style={{ flex: 1, minWidth: 0, color: isRetry ? '#a1a1aa' : '#d4d4d8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-        {isRetry ? <span style={{ color: THEME_AMBER }}>{`↻${r.retry} `}</span> : null}{r.ripple}
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0', paddingLeft: isRetry ? 16 : 0, borderBottom: '1px solid rgba(203, 213, 225, 0.06)' }}>
+      <span style={{ width: 6, height: 6, borderRadius: '50%', background: c, flexShrink: 0 }} />
+      <span style={{ flex: 1, minWidth: 0, fontSize: 12, fontWeight: 500, color: isRetry ? '#94a3b8' : '#e2e8f0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        {isRetry ? <span style={{ color: THEME_AMBER, fontFamily: MONO }}>{`↻${r.retry} `}</span> : null}{r.ripple}
       </span>
-      <span style={{ color: c, fontSize: 11 }}>{r.status}</span>
-      <span style={{ color: '#52525b', fontSize: 11, width: 48, textAlign: 'right' }}>{dur || '—'}</span>
-      <span style={{ color: '#3f3f46', fontSize: 11, width: 64, textAlign: 'right' }}>{clock(r.finishedAt ?? r.startedAt)}</span>
+      <span style={{ color: c, fontSize: 11.5, fontWeight: 500 }}>{r.status}</span>
+      <span style={{ color: '#94a3b8', fontFamily: MONO, fontSize: 11, width: 48, textAlign: 'right' }}>{dur || '—'}</span>
+      <span style={{ color: '#64748b', fontFamily: MONO, fontSize: 11, width: 62, textAlign: 'right' }}>{clock(r.finishedAt ?? r.startedAt)}</span>
     </div>
   );
 }
@@ -127,7 +129,7 @@ function RippleLine({ r, isRetry }: { r: RippleRun; isRetry: boolean }) {
 function Empty() {
   return (
     <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
-      <span style={{ color: '#52525b', fontSize: 12, textAlign: 'center', lineHeight: 1.6 }}>
+      <span style={{ color: '#64748b', fontSize: 12, textAlign: 'center', lineHeight: 1.6 }}>
         Select a run on the left to inspect its Ripples and outcome.
       </span>
     </div>
@@ -137,7 +139,6 @@ function Empty() {
 const facts = (r: Record<string, unknown>) =>
   Object.entries(r).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`).join(', ');
 
-// What the Run reported with pond.report(), and the upstream reports it read. Shown only when there are any.
 function Reports({ run }: { run: PondRun }) {
   const [got, setGot] = useState<{ key: string; data: RunReports | null } | null>(null);
   const key = `${run.id}|${run.f}`;
@@ -155,13 +156,13 @@ function Reports({ run }: { run: PondRun }) {
   if (!data || (!data.reports && data.upstream.length === 0)) return null;
   return (
     <div style={{ marginTop: 14 }}>
-      <div style={{ fontSize: 9, fontWeight: 700, color: '#52525b', letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: 4 }}>
+      <div style={{ fontSize: 10, fontWeight: 600, color: '#64748b', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 4 }}>
         Reports
       </div>
-      {data.reports && <div style={{ color: '#d4d4d8', fontSize: 11, wordBreak: 'break-word', marginBottom: 4 }}>{facts(data.reports)}</div>}
+      {data.reports && <div style={{ color: '#e2e8f0', fontFamily: MONO, fontSize: 11, wordBreak: 'break-word', marginBottom: 4 }}>{facts(data.reports)}</div>}
       {data.upstream.map((u) => (
-        <div key={`${u.pond}|${u.f}`} style={{ color: '#a1a1aa', fontSize: 11, wordBreak: 'break-word', padding: '2px 0' }}>
-          <span style={{ color: '#71717a' }}>{u.pond} · {freshness(u.f)}</span> {facts(u.reports)}
+        <div key={`${u.pond}|${u.f}`} style={{ color: '#94a3b8', fontFamily: MONO, fontSize: 11, wordBreak: 'break-word', padding: '2px 0' }}>
+          <span style={{ color: '#64748b' }}>{u.pond} · {freshness(u.f)}</span> {facts(u.reports)}
         </div>
       ))}
     </div>
@@ -172,18 +173,18 @@ export function RunDetail() {
   const run: PondRun | null = useLiveStore((s) => s.selectedRun);
 
   return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: '#0c0c10', fontFamily: 'ui-monospace, SFMono-Regular, monospace', minWidth: 0 }}>
-      <div style={{ display: 'flex', alignItems: 'center', height: 30, boxSizing: 'border-box', padding: '0 12px', borderBottom: '1px solid #18181d', fontSize: 11, fontWeight: 700, color: '#a1a1aa', letterSpacing: '0.08em' }}>
-        RUN DETAIL
+    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: '#0b0e14', fontFamily: SANS, minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', height: 32, boxSizing: 'border-box', padding: '0 12px', borderBottom: '1px solid rgba(203, 213, 225, 0.08)', fontSize: 10.5, fontWeight: 600, color: '#94a3b8', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
+        Run detail
       </div>
 
       {!run ? (
         <Empty />
       ) : (
-        <div style={{ flex: 1, overflowY: 'auto', padding: '12px 14px', fontSize: 12, color: '#e4e4e7' }}>
+        <div style={{ flex: 1, overflowY: 'auto', padding: '12px 14px', fontSize: 12, color: '#e2e8f0' }}>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 12 }}>
-            <span style={{ fontSize: 14, fontWeight: 700, color: '#e4e4e7' }}>{run.pond}</span>
-            <span style={{ fontSize: 11, color: '#52525b' }}>v{run.version}</span>
+            <span style={{ fontSize: 14.5, fontWeight: 600, color: '#f8fafc', letterSpacing: '-0.01em' }}>{run.pond}</span>
+            <span style={{ fontSize: 11, fontFamily: MONO, color: '#64748b' }}>v{run.version}</span>
             <span style={{ flex: 1 }} />
             <StatusPill status={run.status} />
           </div>
@@ -193,26 +194,44 @@ export function RunDetail() {
             <Field label="Duration" value={durationOf(run.startedAt, run.finishedAt) || '—'} />
             <Field label="Started" value={clock(run.startedAt)} />
             <Field label="Finished" value={clock(run.finishedAt)} />
-            {/* The Persist — the async mirror to the durable plane, its own log item landing after the
-                run (which closes at local publish). Absent field = no cloud / direct-to-plane Duck. */}
+            {run.peakMemoryBytes != null && (
+              <Field
+                label="Memory"
+                value={
+                  run.meanMemoryBytes != null && run.meanMemoryBytes !== run.peakMemoryBytes
+                    ? `${formatBytes(run.peakMemoryBytes)} peak · ${formatBytes(run.meanMemoryBytes)} avg`
+                    : `${formatBytes(run.peakMemoryBytes)} peak`
+                }
+              />
+            )}
+            {run.peakCpuPercent != null && (
+              <Field
+                label="CPU"
+                value={
+                  run.meanCpuPercent != null && run.meanCpuPercent !== run.peakCpuPercent
+                    ? `${formatCpu(run.peakCpuPercent)} peak · ${formatCpu(run.meanCpuPercent)} avg`
+                    : `${formatCpu(run.peakCpuPercent)} peak`
+                }
+              />
+            )}
             {run.persist !== undefined && run.persist !== null && (
               <PersistField p={run.persist} />
             )}
           </div>
 
           {run.status === 'superseded' && run.supersededBy ? (
-            <div style={{ color: '#a1a1aa', fontSize: 11, marginBottom: 14 }}>
-              Superseded by the Run at {freshness(run.supersededBy)}, which did its work.
+            <div style={{ color: '#94a3b8', fontSize: 11.5, marginBottom: 14 }}>
+              Superseded by the Run at <span style={{ fontFamily: MONO }}>{freshness(run.supersededBy)}</span>, which did its work.
             </div>
           ) : null}
 
-          <div style={{ fontSize: 9, fontWeight: 700, color: '#52525b', letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: 4 }}>
+          <div style={{ fontSize: 10, fontWeight: 600, color: '#64748b', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 4 }}>
             Ripples
           </div>
           {run.ripples === undefined ? (
-            <div style={{ color: '#52525b', fontSize: 11 }}>Loading…</div>
+            <div style={{ color: '#64748b', fontSize: 11.5 }}>Loading…</div>
           ) : run.ripples.length === 0 ? (
-            <div style={{ color: '#52525b', fontSize: 11 }}>No Ripple detail recorded for this Run.</div>
+            <div style={{ color: '#64748b', fontSize: 11.5 }}>No Ripple detail recorded for this Run.</div>
           ) : (
             run.ripples.map((r) => (
               <RippleLine key={`${r.ripple}-${r.retry}`} r={r} isRetry={r.retry > 0} />
@@ -225,7 +244,7 @@ export function RunDetail() {
             const errors = runErrors(run);
             return errors.length > 0 ? (
               <div style={{ marginTop: 14 }}>
-                <div style={{ fontSize: 9, fontWeight: 700, color: '#52525b', letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: 4 }}>
+                <div style={{ fontSize: 10, fontWeight: 600, color: '#64748b', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 4 }}>
                   {errors.length > 1 ? 'Errors' : 'Error'}
                 </div>
                 {errors.map((e, i) => (

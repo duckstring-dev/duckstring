@@ -71,6 +71,60 @@ def test_an_app_instance_gets_them_in_its_environment(tmp_path, monkeypatch):
     assert supervisor._app_data_env({"key": "p@1", "name": "p", "major": 1, "app": app}) == {"API_TOKEN": "t"}
 
 
+def test_shared_secrets_reach_every_pond_and_app_without_a_declaration(tmp_path, monkeypatch):
+    from duckstring.catchment.app_supervisor import AppSupervisor
+    from duckstring.catchment.db import connect
+    from duckstring.catchment.driver import Driver
+    from duckstring.catchment.launcher import NoopLauncher
+
+    monkeypatch.setattr(credentials, "_secret_provider", {"DUCKSTRINGAI_API_KEY": "k", "OWN": "o"}.get)
+    monkeypatch.setenv("DUCKSTRINGAI_BASE_URL", "https://ai.example/v1")
+    monkeypatch.delenv("UNSET_SHARED", raising=False)
+    driver = _driver(tmp_path, ["OWN"])
+    assert driver.shared_secrets() == []
+    for bad in (["has space"], ["DUCKSTRING_X"]):
+        with pytest.raises(ValueError):
+            driver.set_shared_secrets(bad)
+    driver.set_shared_secrets(["DUCKSTRINGAI_BASE_URL", "DUCKSTRINGAI_API_KEY", "OWN", "UNSET_SHARED"])
+    assert driver.shared_secrets_missing() == ["UNSET_SHARED"]
+    driver.refresh_now("p@1")
+    job = next(j for j in driver.jobs["p@1"] if j["kind"] == "begin_run")
+    assert job["secrets"] == {"OWN": "o", "DUCKSTRINGAI_BASE_URL": "https://ai.example/v1", "DUCKSTRINGAI_API_KEY": "k"}
+    # A shared secret set nowhere is the Catchment's to report, not every Pond's.
+    assert driver.secrets_missing("p@1") == []
+
+    # Kept across a restart; an App, declaring nothing, gets them too.
+    app = {"command": "true", "static": None, "strip_path": True, "health": None, "idle_timeout_s": 60,
+           "state": "none"}
+    (tmp_path / "app").mkdir()
+    app_driver = _driver(tmp_path / "app", None, app=app)
+    app_driver.set_shared_secrets(["DUCKSTRINGAI_API_KEY"])
+    again = Driver(connect(tmp_path / "app" / "duck.db"), tmp_path / "app", "http://x", NoopLauncher())
+    supervisor = AppSupervisor.__new__(AppSupervisor)
+    supervisor.driver = again
+    assert supervisor._app_data_env({"key": "p@1", "name": "p", "major": 1, "app": app}) == {"DUCKSTRINGAI_API_KEY": "k"}
+
+    driver.set_shared_secrets([])
+    assert driver.shared_secrets() == [] and driver.pond_secrets("p@1") == {"OWN": "o"}
+
+
+def test_the_settings_routes_set_and_show_them(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from duckstring import __version__
+    from duckstring.catchment.app import create_app
+
+    monkeypatch.setenv("DUCKSTRINGAI_API_KEY", "k")  # create_app points ${secret:} at its own store
+    monkeypatch.delenv("NOPE", raising=False)
+    with TestClient(create_app(tmp_path)) as client:
+        assert client.put("/api/catchment/shared-secrets", json={"shared_secrets": ["DUCKSTRING_X"]}).status_code == 422
+        got = client.put("/api/catchment/shared-secrets", json={"shared_secrets": ["DUCKSTRINGAI_API_KEY", " NOPE "]})
+        assert got.json() == {"shared_secrets": ["DUCKSTRINGAI_API_KEY", "NOPE"], "shared_secrets_missing": ["NOPE"]}
+        settings = client.get("/api/catchment/settings").json()
+        assert settings["shared_secrets"] == ["DUCKSTRINGAI_API_KEY", "NOPE"]
+        assert client.get("/api/status").json()["duckstring_version"] == __version__
+
+
 def test_the_duck_sets_and_unsets_them():
     from duckstring.duck.__main__ import apply_secrets
 

@@ -76,9 +76,11 @@ def ripple(func=None, *, parents=None, name=None, always_run=False, memory=None)
         name: The Ripple's name. Defaults to the function name.
         always_run: Run even when no Source has changed since the last Pond Run. If any Ripple in a Pond
             sets this, the whole Pond always runs.
-        memory: The memory the Pond's Runs need while this Ripple runs, DuckDB and Python together, as a size
-            (``"6GB"``) or bytes. The Catchment reserves it on the machine while the Pond runs and gives it all
-            to DuckDB as its limit. Defaults to ``pond.toml``'s ``[pond] memory``, else one memory slot.
+        memory: The memory the Pond's Runs need at their peak while this Ripple runs, DuckDB and Python
+            together, as a size (``"6GB"``) or bytes. The Catchment reserves it on its machine while the Pond
+            runs (the slots that cover it, or only this much when it is less than a slot) and gives it all to
+            DuckDB as its limit. Defaults to ``pond.toml``'s ``[pond] memory``, else one memory slot. An
+            operator can override it with ``duck set --memory``.
 
     Example::
 

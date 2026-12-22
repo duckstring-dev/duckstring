@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeLayout, externalApp, externalLabel } from './layout';
+import { computeLayout, externalApp, externalLabel, pondSidebarWidth } from './layout';
 import type { Pond } from './types';
 
 const pond = (id: string, external: string[] = [], sources: string[] = []): Pond => ({
@@ -25,5 +25,12 @@ describe('external sources (plans/records-and-media.md)', () => {
     expect(externalLabel('app:feedback@2')).toBe('feedback v2');
     expect(externalApp('GDELT events')).toBeNull();
     expect(externalLabel('GDELT events')).toBe('GDELT events');
+  });
+
+  it('keeps LR Pond sidebar wide enough for the longest status text and widens for long versions', () => {
+    const snug = pondSidebarWidth('1.0.4');
+    const wide = pondSidebarWidth('12.34.56-beta.2');
+    expect(snug).toBe(86);
+    expect(wide).toBeGreaterThan(snug + 30);
   });
 });

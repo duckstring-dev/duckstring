@@ -406,12 +406,24 @@ def settings(
     share_store: Optional[str] = typer.Option(
         None, "--share-store", help="Set where Shares live by default: a Share made without --store is kept at "
                                     "this URI followed by /SHARE. An empty value removes it."),
+    shared_secrets: Optional[str] = typer.Option(
+        None, "--shared-secrets", help="Name the secrets every Pond and App gets without declaring them in "
+                                       "[pond] secrets, separated by commas. An empty value removes them."),
+    run_slots: Optional[str] = typer.Option(
+        None, "--run-slots", help="How many Runs share the memory budget by default on the Catchment's machine "
+                                  "(0 turns the gate off), or 'default'."),
+    memory_budget: Optional[str] = typer.Option(
+        None, "--memory-budget", help="The memory the Catchment's own Ducks share, such as 12GB, or 'default'."),
 ) -> None:
-    """Show the Catchment's cloud configuration, or set where published tables are stored and where Shares live.
+    """Show the Catchment's settings, or set where published tables are stored, where Shares live, the secrets
+    every Pond and App gets, and how its Ducks share the machine's memory.
 
     The data root can only be changed before any Pond has published data. Its scheme picks the Catchment's
     cloud (s3:// AWS, az:// or abfss:// Azure, gs:// Google Cloud), and cloud compute is enabled once that
-    cloud's credentials are available.
+    cloud's credentials are available. A shared secret is set in every Pond's and App's environment as a
+    declared one is, from the secret store, else the Catchment's environment. The memory budget is split into
+    run slots; a Pond declaring more memory than a slot takes the slots that cover it, and one declaring less
+    takes only what it declares.
     """
     from . import _http
     from .config import resolve_catchment
@@ -423,6 +435,23 @@ def settings(
     if share_store is not None:
         _http.put(f"{cfg['url']}/api/catchment/share-store", auth=cfg, json={"share_store": share_store})
         typer.echo(f"Share store set to {share_store}." if share_store else "Share store removed.")
+    if shared_secrets is not None:
+        names = [n.strip() for n in shared_secrets.split(",") if n.strip()]
+        _http.put(f"{cfg['url']}/api/catchment/shared-secrets", auth=cfg, json={"shared_secrets": names})
+        typer.echo(f"Shared secrets set to {', '.join(names)}." if names else "Shared secrets removed.")
+    if run_slots is not None or memory_budget is not None:
+        body: dict = {}
+        if run_slots is not None:
+            if run_slots == "default":
+                body["reset_run_slots"] = True
+            elif run_slots.isdigit():
+                body["run_slots"] = int(run_slots)
+            else:
+                typer.echo("Error: --run-slots takes a whole number or 'default'.", err=True)
+                raise typer.Exit(1)
+        if memory_budget is not None:
+            body.update({"reset_memory_budget": True} if memory_budget == "default" else {"memory_budget": memory_budget})
+        _http.put(f"{cfg['url']}/api/catchment/resources", auth=cfg, json=body)
     got = _http.get(f"{cfg['url']}/api/catchment/settings", auth=cfg).json()
     title = got.get("provider_title")
     typer.echo(f"data root:  {got.get('data_root') or '(local)'}")
@@ -439,8 +468,20 @@ def settings(
         reason = f"  (needs {title} credentials)"
     typer.echo(f"compute:    {'enabled' if got.get('cloud_enabled') else 'disabled'}{reason}")
     typer.echo(f"shares:     {got.get('share_store') or '(no share store: each Share names its --store)'}")
+    shared = got.get("shared_secrets") or []
+    unset = set(got.get("shared_secrets_missing") or [])
+    typer.echo(f"secrets:    {', '.join(n + (' (not set)' if n in unset else '') for n in shared) or '(none shared)'}")
     if got.get("has_data"):
         typer.echo("note:       the data root is now set-once (the Catchment has published data).")
+    from .duck import size_text
+
+    res = _http.get(f"{cfg['url']}/api/catchment/resources", auth=cfg).json()
+    budget = f"{size_text(res['memory_budget_bytes'])}{'' if res.get('memory_budget_overridden') else ' (default)'}"
+    if res.get("run_slots"):
+        slots = f"{res['run_slots']}{'' if res.get('run_slots_overridden') else ' (default)'}"
+        typer.echo(f"memory:     {budget}, {slots} run slots of {size_text(res['slot_bytes'])}")
+    else:
+        typer.echo(f"memory:     {budget}, run slots off (every Duck takes DuckDB's default)")
 
 
 records_app = typer.Typer(help="Show or set where Apps' Records live, or move them.", invoke_without_command=True)

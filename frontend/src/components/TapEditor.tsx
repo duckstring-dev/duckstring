@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { addTap, removeTap, rotateTap, UnauthorizedError } from '@/lib/api';
 import { useLiveStore, formatAge, THEME_AMBER, THEME_BRAND, THEME_DANGER } from '@/lib/store';
+import { useNow } from '@/lib/clock';
 import type { FreqUnit, Pond, TapView } from '@/lib/types';
 import { ConfirmDialog, type ConfirmOpts } from './ConfirmDialog';
 import { AddButton, UNITS, UNIT_SECONDS, numInput, selectInput } from './recurrence';
@@ -39,7 +40,8 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
       onClick={onClose}
       style={{
         position: 'fixed', inset: 0, zIndex: 1500, display: 'flex', alignItems: 'center', justifyContent: 'center',
-        background: 'rgba(9, 9, 11, 0.72)', padding: 16, fontFamily: 'ui-monospace, SFMono-Regular, monospace',
+        background: 'rgba(7, 9, 12, 0.78)', backdropFilter: 'blur(4px)', padding: 16,
+        fontFamily: "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
       }}
     >
       <div
@@ -47,8 +49,8 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
         aria-label={title}
         onClick={(e) => e.stopPropagation()}
         style={{
-          background: '#101014', border: '1px solid #3f3f46', borderRadius: 10, width: 'min(420px, 92vw)',
-          padding: '16px 18px', boxShadow: '0 10px 40px rgba(0,0,0,0.5)', display: 'flex', flexDirection: 'column', gap: 8,
+          background: '#0f131b', border: '1px solid rgba(203, 213, 225, 0.16)', borderRadius: 10, width: 'min(420px, 92vw)',
+          padding: '16px 18px', boxShadow: '0 20px 50px rgba(0,0,0,0.6)', display: 'flex', flexDirection: 'column', gap: 8,
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -153,7 +155,7 @@ function AddTapModal({ pond, onClose }: { pond: Pond; onClose: () => void }) {
 }
 
 function TapDetailModal({ pond, tap, onClose }: { pond: Pond; tap: TapView; onClose: () => void }) {
-  const now = useLiveStore((s) => s.now);
+  const now = useNow(true);
   const [key, setKey] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmOpts | null>(null);
   const { err, run } = useRun();

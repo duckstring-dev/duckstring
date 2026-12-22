@@ -274,15 +274,18 @@ class ManagedPostgres:
         return pid, port
 
     def running(self) -> bool:
+        return self.pid() is not None
+
+    def pid(self) -> int | None:
         if self._proc is not None:
-            return self._proc.poll() is None
+            return self._proc.pid if self._proc.poll() is None else None
         if self._adopted is not None:
             try:
                 os.kill(self._adopted, 0)
-                return True
+                return self._adopted
             except ProcessLookupError:
                 self._adopted = None
-        return False
+        return None
 
     def start(self, port: int, listen: str, memory: int, tls: tuple[Path, Path] | None = None) -> None:
         bin_dir = self._bin()
@@ -413,6 +416,10 @@ class Records:
     @property
     def managed(self) -> bool:
         return self.target == "managed"
+
+    def managed_pid(self) -> int | None:
+        """The running managed PostgreSQL postmaster PID, or None if not running or external."""
+        return self.pg.pid() if self.managed else None
 
     @property
     def memory(self) -> int:

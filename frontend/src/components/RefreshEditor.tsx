@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { useLiveStore, atLeast, THEME_DEMAND } from '@/lib/store';
+import { useNow } from '@/lib/clock';
 import type { FreqUnit, Pond, RefreshView, Weekday } from '@/lib/types';
 import {
   ALL_DAYS, AddButton, DaysPicker, OptionsToggle, UNITS, UNIT_SECONDS, numInput, selectInput, titleCase, todayAtISO,
@@ -66,7 +67,7 @@ function nextText(r: RefreshView, now: number): string {
 
 export function RefreshEditor({ pond, canDemand }: { pond: Pond; canDemand: boolean }) {
   const refreshes = useLiveStore((s) => s.refreshes[pond.id]) ?? NO_REFRESHES;
-  const now = useLiveStore((s) => s.now);
+  const now = useNow(true);
   const refreshNow = useLiveStore((s) => s.refreshNow);
   const addRefresh = useLiveStore((s) => s.addRefresh);
   const removeRefresh = useLiveStore((s) => s.removeRefresh);

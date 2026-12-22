@@ -1,8 +1,10 @@
 @import "tailwindcss";
 
 body {
-  background: #201e21;
-  color: #fff;
+  background: #07090c;
+  color: #f4f4f5;
+  font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
   /* Don't let canvas pans become pull-to-refresh / back-swipe on mobile. */
   overscroll-behavior: none;
 }
@@ -21,6 +23,37 @@ body {
   pointer-events: none !important;
 }
 
+@keyframes ds-edge-flow {
+  from {
+    stroke-dashoffset: 18;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes ds-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.ds-pulse-dot {
+  animation: ds-pulse 1.5s ease-in-out infinite;
+}
+
+.ds-ctx-item:hover {
+  background: rgba(255, 255, 255, 0.06) !important;
+}
+
+.ds-link-row:hover {
+  background: rgba(255, 255, 255, 0.05) !important;
+  color: #fafafa !important;
+}
+
 /* Comfortable touch targets on coarse-pointer devices. */
 @media (pointer: coarse) {
   .ds-sidebar button {
@@ -32,27 +65,25 @@ body {
   }
 }
 
-/* React Flow zoom/fit controls — make icons visible on the dark panel.
-   The library stylesheet loads after this file, so force with !important and
-   also set the v12 CSS variables. */
+/* React Flow zoom/fit controls — crisp dark PCB palette. */
 .react-flow {
-  --xy-controls-button-background-color: #1a1a1f;
-  --xy-controls-button-background-color-hover: #27272a;
-  --xy-controls-button-color: #e4e4e7;
+  --xy-controls-button-background-color: #121720;
+  --xy-controls-button-background-color-hover: #1b2230;
+  --xy-controls-button-color: #cbd5e1;
   --xy-controls-button-color-hover: #ffffff;
-  --xy-controls-button-border-color: #3f3f46;
+  --xy-controls-button-border-color: rgba(203, 213, 225, 0.12);
 }
 .react-flow__controls-button {
-  background-color: #1a1a1f !important;
-  border-bottom: 1px solid #3f3f46 !important;
-  color: #e4e4e7 !important;
+  background-color: #121720 !important;
+  border-bottom: 1px solid rgba(203, 213, 225, 0.12) !important;
+  color: #cbd5e1 !important;
 }
 .react-flow__controls-button:hover {
-  background-color: #27272a !important;
+  background-color: #1b2230 !important;
 }
 .react-flow__controls-button svg {
-  fill: #e4e4e7 !important;
-  color: #e4e4e7 !important;
+  fill: #cbd5e1 !important;
+  color: #cbd5e1 !important;
   max-width: 14px;
   max-height: 14px;
 }

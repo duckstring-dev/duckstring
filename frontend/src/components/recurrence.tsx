@@ -37,11 +37,11 @@ export function todayAtISO(text: string): string {
 
 export const numInput: React.CSSProperties = {
   width: 50,
-  background: '#1a1a1f',
-  border: '1px solid #3f3f46',
-  borderRadius: 4,
-  color: '#e4e4e7',
-  padding: '3px 6px',
+  background: '#111114',
+  border: '1px solid rgba(255, 255, 255, 0.12)',
+  borderRadius: 6,
+  color: '#fafafa',
+  padding: '4px 7px',
   fontSize: 12,
 };
 export const selectInput: React.CSSProperties = { ...numInput, width: 'auto' };
@@ -110,16 +110,15 @@ export function AddButton({
       aria-label={label}
       title={label}
       style={{
-        background: active ? `${color}26` : 'transparent',
-        border: `1px solid ${color}`,
+        background: active ? `${color}26` : `${color}12`,
+        border: `1px solid ${active ? color : `${color}4d`}`,
         color,
-        borderRadius: 5,
-        padding: '4px 12px',
+        borderRadius: 6,
+        padding: '6px 11px',
         fontSize: 12,
         cursor: disabled ? 'not-allowed' : 'pointer',
         opacity: disabled ? 0.4 : 1,
         fontWeight: 600,
-        letterSpacing: '0.04em',
         whiteSpace: block ? 'normal' : 'nowrap',
         minWidth: 0,
         flexShrink: 0,

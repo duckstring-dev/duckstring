@@ -19,6 +19,9 @@ import { useIsMobile, useIsShort } from '@/lib/useIsMobile';
 // hand-written SQL box runs cross-pond through the serving core (governed: read/demand see only the
 // serviceable surface; full manages exposure + the served-major pointer).
 
+const SANS = "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+const MONO = "ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace";
+
 const ROW_H = 26;
 const NUM_W = 60;
 const COL_W = 180;
@@ -145,20 +148,21 @@ function CatalogModal({ preselect, onClose }: { preselect: string | null; onClos
       onClick={onClose}
       style={{
         position: 'fixed', inset: 0, zIndex: 1100, display: 'flex', alignItems: 'center',
-        justifyContent: 'center', background: 'rgba(9, 9, 11, 0.78)', backdropFilter: 'blur(2px)',
-        fontFamily: 'ui-monospace, SFMono-Regular, monospace',
+        justifyContent: 'center', background: 'rgba(7, 9, 12, 0.8)', backdropFilter: 'blur(4px)',
+        fontFamily: SANS,
       }}
     >
       <div
         onClick={(e) => e.stopPropagation()}
         style={{
-          background: '#101014', border: '1px solid #27272a', borderRadius: 10,
+          background: '#0d1017', border: '1px solid rgba(203, 213, 225, 0.14)', borderRadius: 10,
           width: '94vw', height: '90vh', display: 'flex', overflow: 'hidden', position: 'relative',
+          boxShadow: '0 24px 64px rgba(0, 0, 0, 0.72)',
         }}
       >
         {/* Left: the collapsible pond tree. */}
         {!leftCollapsed && (
-          <div style={{ width: 248, flexShrink: 0, borderRight: '1px solid #27272a', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+          <div style={{ width: 248, flexShrink: 0, background: '#0b0e14', borderRight: '1px solid rgba(203, 213, 225, 0.1)', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
             <PondTree
               cat={cat}
               active={active}
@@ -230,8 +234,8 @@ function CatalogModal({ preselect, onClose }: { preselect: string | null; onClos
 }
 
 const chip: React.CSSProperties = {
-  background: 'transparent', border: '1px solid #3f3f46', borderRadius: 5, color: '#a1a1aa',
-  fontSize: 13, lineHeight: 1, padding: '4px 9px', cursor: 'pointer', fontFamily: 'inherit',
+  background: '#151b26', border: '1px solid rgba(203, 213, 225, 0.16)', borderRadius: 6, color: '#cbd5e1',
+  fontSize: 12.5, lineHeight: 1, padding: '5px 10px', cursor: 'pointer', fontFamily: SANS,
 };
 
 // ─── The pond tree (left panel) ──────────────────────────────────────────────
@@ -957,7 +961,7 @@ function DataViewer({
 
       {/* SQL box — hand-written SQL runs cross-pond (serving core); browse names are pre-filled per major */}
       {(!foldTools || toolsOpen) && view === 'tables' && (
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '10px 14px', borderBottom: '1px solid #27272a', flexShrink: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '10px 14px', borderBottom: '1px solid rgba(203, 213, 225, 0.1)', flexShrink: 0 }}>
           <textarea
             ref={taRef}
             value={sqlText}
@@ -974,8 +978,8 @@ function DataViewer({
             placeholder='SELECT * FROM "pond_v1"."table" — or JOIN across ponds in this Catchment'
             style={{
               flex: 1, resize: expanded ? 'vertical' : 'none', height: 38, minHeight: 38, maxHeight: '45vh',
-              background: '#18181b', border: '1px solid #3f3f46', borderRadius: 6, padding: '8px 10px',
-              color: '#e4e4e7', fontSize: 12.5, fontFamily: 'inherit', outline: 'none', lineHeight: 1.5,
+              background: '#131822', border: '1px solid rgba(203, 213, 225, 0.18)', borderRadius: 6, padding: '8px 10px',
+              color: '#f1f5f9', fontSize: 12.5, fontFamily: MONO, outline: 'none', lineHeight: 1.5,
             }}
           />
           <div style={{ display: 'flex', gap: 6 }}>
@@ -1390,7 +1394,7 @@ function VirtualGrid({
   return (
     <div ref={scrollRef} onScroll={onScroll} style={{ height: '100%', overflow: 'auto' }}>
       {running}
-      <table style={{ tableLayout: 'fixed', borderCollapse: 'collapse', width: tableWidth, fontSize: 12, color: '#d4d4d8' }}>
+      <table style={{ tableLayout: 'fixed', borderCollapse: 'collapse', width: tableWidth, fontSize: 12, fontFamily: MONO, color: '#e2e8f0' }}>
         <colgroup>
           <col style={{ width: NUM_W }} />
           {display.map((i) => <col key={i} style={{ width: COL_W }} />)}
@@ -1521,7 +1525,7 @@ function HistoryOverlay({
           ) : data.rows.length === 0 ? (
             <div style={{ padding: 16, color: '#71717a', fontSize: 12.5 }}>No changelog entries.</div>
           ) : (
-            <table style={{ borderCollapse: 'collapse', fontSize: 12, color: '#d4d4d8', width: '100%' }}>
+            <table style={{ borderCollapse: 'collapse', fontSize: 12, fontFamily: MONO, color: '#e2e8f0', width: '100%' }}>
               <thead style={{ position: 'sticky', top: 0 }}>
                 <tr>
                   {cols.map((c) => <th key={c} style={th({})} title={c}>{COL_LABELS[c] ?? c}</th>)}
@@ -1556,14 +1560,15 @@ function HistoryOverlay({
 function th(extra: React.CSSProperties): React.CSSProperties {
   return {
     textAlign: 'left', padding: '0 12px', height: ROW_H, lineHeight: `${ROW_H}px`,
-    borderBottom: '1px solid #3f3f46', background: '#1a1a1f', color: '#a1a1aa', fontWeight: 700,
+    borderBottom: '1px solid rgba(203, 213, 225, 0.16)', background: '#141a24', color: '#94a3b8', fontWeight: 600,
+    fontFamily: SANS, fontSize: 11.5,
     whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', ...extra,
   };
 }
 
 function td(extra: React.CSSProperties): React.CSSProperties {
   return {
-    padding: '0 12px', height: ROW_H, lineHeight: `${ROW_H}px`,
+    padding: '0 12px', height: ROW_H, lineHeight: `${ROW_H}px`, fontFamily: MONO,
     whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', ...extra,
   };
 }

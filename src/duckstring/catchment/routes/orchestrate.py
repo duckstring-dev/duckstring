@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
+from ... import __version__
 from .. import auth
 
 router = APIRouter()
@@ -59,7 +60,8 @@ async def status(
     **long-polls**: holds until the engine state moves past that version (or a heartbeat timeout), so
     the UI updates the instant anything changes instead of on a fixed timer. The payload's ``version``
     is the token to pass back as ``since``. ``access_level`` is the caller's level — the UI gates its
-    controls on it (so a read/demand key sees no dead buttons)."""
+    controls on it (so a read/demand key sees no dead buttons). ``signed_in``: the request used the UI's
+    session cookie. ``duckstring_version``: the Duckstring this Catchment runs."""
     driver = _driver(request)
     if since is not None:
         for _ in range(int(_STATUS_WAIT_TIMEOUT / _STATUS_WAIT_TICK)):
@@ -70,6 +72,8 @@ async def status(
     # requests (the draw long-polls, cross-Catchment view recursion) aren't blocked behind it.
     payload = await run_in_threadpool(driver.status)
     payload["access_level"] = auth.LEVEL_TO_NAME[principal.level]
+    payload["signed_in"] = auth.by_session(request)  # the UI's session: it offers Sign out
+    payload["duckstring_version"] = __version__  # what a client building for this Catchment should match
     # NOTE: the cloud gate (data root + creds + provider readiness + credential validity) is deliberately
     # NOT on this ~1 s poll — it changes rarely and its checks (secret store, env, the STS refresh) don't
     # belong in the engine-state hot path. The UI polls it slowly via GET /api/catchment/settings.
@@ -394,6 +398,8 @@ class _DuckBody(BaseModel):
     flock_engine: str | None = None             # 'athena' | …
     oom_policy: str | None = None               # 'fail_up' | 'fail'
     flock_accept: str | None = None             # 'float_order,half_rounding' | 'none'
+    memory_bytes: int | str | None = None       # runtime memory override (bytes or size string like '4GB')
+    clear_memory: bool = False                  # drop only the memory_bytes override (revert to declared)
     clear: bool = False
 
 
@@ -402,17 +408,20 @@ def set_duck(
     name: str, body: _DuckBody, request: Request,
     major: int | None = None, version: str | None = None,
 ):
-    """Set the Pond's compute override (Duck target/size + Flock posture). Operator-owned; coalesces
+    """Set the Pond's compute override (Duck target/size + Flock posture + memory). Operator-owned; coalesces
     over the pond.toml-declared config, and persists across redeploys."""
+    from ...core import parse_size
+
     key = _resolve(request, name, major, version)
+    # Only the fields the body names change; one named as null drops that override.
+    fields = body.model_dump(exclude_unset=True, exclude={"clear", "clear_memory"})
+    if isinstance(fields.get("memory_bytes"), str):
+        try:
+            fields["memory_bytes"] = parse_size(fields["memory_bytes"])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
     try:
-        _driver(request).set_duck(
-            key, clear=body.clear, duck_target=body.duck_target,
-            dedicated_instance_type=body.dedicated_instance_type,
-            dedicated_auto_stop=body.dedicated_auto_stop, deploy_config=body.deploy_config,
-            flock_mode=body.flock_mode, flock_engine=body.flock_engine, oom_policy=body.oom_policy,
-            flock_accept=body.flock_accept,
-        )
+        _driver(request).set_duck(key, clear=body.clear, clear_memory=body.clear_memory, **fields)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     return {"ok": True}
@@ -422,6 +431,12 @@ def set_duck(
 def get_duck(name: str, request: Request, major: int | None = None, version: str | None = None):
     """The Pond's effective compute config (override ?? declared ?? Catchment default)."""
     return _driver(request).duck_config(_resolve(request, name, major, version))
+
+
+@router.get("/ponds/{name}/resources", dependencies=[auth.read])
+def get_pond_resources(name: str, request: Request, major: int | None = None, version: str | None = None):
+    """Per-Pond memory allocation, last-3-runs 15s traces, and daily/monthly/annual rollups."""
+    return _driver(request).pond_resources(_resolve(request, name, major, version))
 
 
 # ─── Cross-Catchment exposure (open) ─────────────────────────────────────────

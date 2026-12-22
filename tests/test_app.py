@@ -484,6 +484,18 @@ def test_a_keyed_catchment_gates_apps_and_strips_the_key(tmp_path):
         assert r.json()["headers"]["cookie"] == "theme=dark"
 
 
+def test_signing_in_to_the_ui_opens_apps_and_neither_key_reaches_them(tmp_path):
+    from duckstring.catchment.app import create_app
+
+    with TestClient(create_app(tmp_path, api_key="full-key")) as client:
+        _deploy_pipeline(client, headers={"Authorization": "Bearer full-key"})
+        r = client.post("/api/session", json={"key": "full-key"}, headers={"x-duckstring-ui": "1"})
+        assert r.status_code == 200
+        client.cookies.set("duckstring_session", "full-key")  # as if a browser sent it here too
+        r = client.get("/apps/dash/v1/hello")
+        assert r.status_code == 200 and "full-key" not in r.json()["headers"].get("cookie", "")
+
+
 # ─── the handle ────────────────────────────────────────────────────────────────
 
 

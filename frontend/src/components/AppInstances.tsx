@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { fetchAppInstances, fetchAppLog, UnauthorizedError } from '@/lib/api';
 import { useLiveStore, atLeast, formatAge, parseTs, THEME_BRAND, THEME_DANGER } from '@/lib/store';
+import { useNow } from '@/lib/clock';
 import type { AppInstance, PondId } from '@/lib/types';
 import { clock } from './RunHistory';
 
@@ -49,7 +50,7 @@ function localDay(iso: string): string {
 }
 
 export function AppInstances({ pondId, vertical = false }: { pondId: PondId; vertical?: boolean }) {
-  const now = useLiveStore((s) => s.now);
+  const now = useNow(true);
   const canReadLogs = useLiveStore((s) => atLeast(s.accessLevel, 'full'));
   // The newest instance id on /api/status: a start or a restart refetches the list at once.
   const liveId = useLiveStore((s) => s.pondInfo[pondId]?.app?.instance?.id ?? null);

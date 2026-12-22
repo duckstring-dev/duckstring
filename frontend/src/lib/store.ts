@@ -35,7 +35,8 @@ import {
   controlSpout,
   addSpout as apiAddSpout,
   removeSpout as apiRemoveSpout,
-  setApiKey,
+  signIn,
+  signOut as apiSignOut,
   UnauthorizedError,
   type AccessLevel,
   type CloudGate,
@@ -64,9 +65,16 @@ const isoToMs = (iso: string | null): number => parseTs(iso);
 const isoToMsOrNull = (iso: string | null): number | null => (iso ? parseTs(iso) : null);
 
 function nodeView(n: RawPond | RawRipple, dMs: number): NodeView {
+  const activeRuns = 'active_runs' in n && Array.isArray(n.active_runs)
+    ? n.active_runs
+        .map((r) => ({ f: r.f, startedAt: parseTs(r.started_at) }))
+        .filter((r) => r.startedAt > 0)
+    : undefined;
   return {
     status: n.status,
     startF: isoToMs(n.start_f),
+    startedAt: 'started_at' in n ? isoToMsOrNull(n.started_at ?? null) : null,
+    activeRuns,
     endF: isoToMs(n.end_f),
     demandF: isoToMsOrNull(n.demand_f),
     runsStarted: n.gen,
@@ -92,6 +100,13 @@ export function mapRun(r: RawPondRun): PondRun {
       ? { status: r.persist.status, error: r.persist.error,
           startedAt: r.persist.started_at, finishedAt: r.persist.finished_at }
       : r.persist,
+    peakMemoryBytes: r.peak_memory_bytes ?? null,
+    meanMemoryBytes: r.mean_memory_bytes ?? null,
+    minMemoryBytes: r.min_memory_bytes ?? null,
+    peakCpuPercent: r.peak_cpu_percent ?? null,
+    meanCpuPercent: r.mean_cpu_percent ?? null,
+    minCpuPercent: r.min_cpu_percent ?? null,
+    runPlace: r.run_place ?? null,
     ripples: r.ripples?.map((rr) => ({
       ripple: rr.ripple,
       startedAt: rr.started_at,
@@ -123,12 +138,117 @@ export function atLeast(level: AccessLevel, required: AccessLevel): boolean {
   return LEVEL_RANK[level] >= LEVEL_RANK[required];
 }
 
+import { computePipelines } from './pipelines';
+
+const AUTO_COLLAPSE_THRESHOLD = 8;
+
+function collapseStorageKey(catchmentId: string | null | undefined): string {
+  return `duckstring.collapsed.${catchmentId || 'default'}`;
+}
+
+function loadSavedCollapsed(catchmentId: string | null | undefined): Record<PondId, boolean> | null {
+  try {
+    const raw = window.localStorage.getItem(collapseStorageKey(catchmentId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<PondId, boolean>) : null;
+  } catch {
+    return null;
+  }
+}
+
+const ALL_PIPELINES_SENTINEL = '__all__';
+
+function pipelineStorageKey(catchmentId: string | null | undefined): string {
+  return `duckstring.pipeline.${catchmentId || 'default'}`;
+}
+
+function loadSavedPipeline(catchmentId: string | null | undefined): string | null {
+  try {
+    return window.localStorage.getItem(pipelineStorageKey(catchmentId));
+  } catch {
+    return null;
+  }
+}
+
+function savePipeline(catchmentId: string | null | undefined, pipelineId: string | null): void {
+  try {
+    window.localStorage.setItem(
+      pipelineStorageKey(catchmentId),
+      pipelineId === null ? ALL_PIPELINES_SENTINEL : pipelineId,
+    );
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
+/**
+ * Decide which pipeline to show on first load for a Catchment:
+ * - If the user previously chose "All" (`__all__`), honor it (`null`).
+ * - If the user previously chose a specific pipeline that still exists, restore it.
+ * - Otherwise, when 2+ disconnected pipelines exist, focus the first (largest) pipeline so the
+ *   canvas isn't overloaded; when 0 or 1 exists, show all (`null`).
+ */
+export function resolveInitialPipeline(
+  groups: { id: string }[],
+  saved: string | null,
+): string | null {
+  if (groups.length <= 1) return null;
+  if (saved === ALL_PIPELINES_SENTINEL) return null;
+  if (saved && groups.some((g) => g.id === saved)) return saved;
+  return groups[0].id;
+}
+
+function saveCollapsed(catchmentId: string | null | undefined, map: Record<PondId, boolean>): void {
+  try {
+    window.localStorage.setItem(collapseStorageKey(catchmentId), JSON.stringify(map));
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
+function shallowEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!shallowEqual(a[i], b[i])) return false;
+    return true;
+  }
+  const ka = Object.keys(a as Record<string, unknown>);
+  const kb = Object.keys(b as Record<string, unknown>);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) {
+    if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
+    if (!shallowEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
+  }
+  return true;
+}
+
+function reuseRecord<T>(prev: Record<string, T>, next: Record<string, T>): Record<string, T> {
+  const nextKeys = Object.keys(next);
+  const prevKeys = Object.keys(prev);
+  let allSame = nextKeys.length === prevKeys.length;
+  const out: Record<string, T> = {};
+  for (const k of nextKeys) {
+    if (Object.prototype.hasOwnProperty.call(prev, k) && shallowEqual(prev[k], next[k])) {
+      out[k] = prev[k];
+    } else {
+      out[k] = next[k];
+      allSame = false;
+    }
+  }
+  return allSame ? prev : out;
+}
+
 interface StatusSlice {
   catchment: { id: string | null; name: string | null } | null;
   accessLevel: AccessLevel;
+  signedIn: boolean; // signed in with this browser's session cookie (Options offers Sign out)
   cloud: CloudGate | null; // the cloud-enable gate (remote data root + AWS creds); null until first /status
   ponds: Record<PondId, Pond>;
   ripples: Record<RippleId, Ripple>;
+  pondRippleIds: Record<PondId, RippleId[]>; // precomputed ripple ids per Pond (O(1) in PondNode)
   pondViews: Record<PondId, NodeView>;
   rippleViews: Record<RippleId, NodeView>;
   pondInfo: Record<PondId, PondInfo>;
@@ -136,9 +256,13 @@ interface StatusSlice {
   taps: Record<PondId, TapView[]>; // Taps per Pond (only Ponds that have any)
 }
 
-function transformStatus(payload: StatusPayload): Omit<StatusSlice, 'cloud'> {
+function transformStatus(
+  payload: StatusPayload,
+  prev?: Pick<StatusSlice, 'ponds' | 'ripples' | 'pondRippleIds' | 'pondViews' | 'rippleViews' | 'pondInfo' | 'refreshes' | 'taps'>,
+): Omit<StatusSlice, 'cloud'> {
   const ponds: Record<PondId, Pond> = {};
   const ripples: Record<RippleId, Ripple> = {};
+  const pondRippleIds: Record<PondId, RippleId[]> = {};
   const pondViews: Record<PondId, NodeView> = {};
   const rippleViews: Record<RippleId, NodeView> = {};
   const pondInfo: Record<PondId, PondInfo> = {};
@@ -174,7 +298,17 @@ function transformStatus(payload: StatusPayload): Omit<StatusSlice, 'cloud'> {
       blockedBy: p.blocked_by ?? [],
       error: p.error,
       failureKind: p.failure_kind ?? null,
-      memory: p.memory ? { slots: p.memory.slots, of: p.memory.of, need: p.memory.need, position: p.memory.position } : null,
+      memory: p.memory ? {
+        slots: p.memory.slots,
+        of: p.memory.of,
+        need: p.memory.need,
+        position: p.memory.position,
+        waitingSince: isoToMsOrNull(p.memory.waiting_since ?? null),
+        declaredBytes: p.memory.declared_bytes ?? null,
+        overrideBytes: p.memory.override_bytes ?? null,
+        effectiveBytes: p.memory.effective_bytes ?? null,
+        slotBytes: p.memory.slot_bytes ?? null,
+      } : null,
       immediateRetries: p.immediate_retries,
       sourceRetries: p.source_retries,
       duck: p.duck ?? null,
@@ -206,12 +340,15 @@ function transformStatus(payload: StatusPayload): Omit<StatusSlice, 'cloud'> {
 
     // A Draw's "draw" ripple, a Spout's "egress" ripple and an App's "serve" ripple are internal mechanisms,
     // not worth rendering. Skip them; the node shows bare (its running/idle/failed state is pond-level).
-    if (!p.is_draw && !p.is_spout && !p.is_app && !p.is_copy) {
+    if (!p.is_draw && !p.is_spout && !p.is_app && !p.is_copy && p.ripples.length > 0) {
+      const rids: RippleId[] = [];
       for (const r of p.ripples) {
         const eid = `${p.id}.${r.name}`;
+        rids.push(eid);
         ripples[eid] = { id: eid, pondId: p.id, name: r.name, parents: [] };
         rippleViews[eid] = nodeView(r, 0);
       }
+      pondRippleIds[p.id] = rids;
       // ripple_edges are [sourceName, sinkName] within the Pond → sink.parents includes source.
       for (const [src, snk] of p.ripple_edges) {
         ripples[`${p.id}.${snk}`]?.parents.push(`${p.id}.${src}`);
@@ -228,9 +365,16 @@ function transformStatus(payload: StatusPayload): Omit<StatusSlice, 'cloud'> {
     // Default to 'full' when absent — keeps an open/unauthed Catchment (and any transitional backend)
     // showing every control, matching pre-ladder behaviour.
     accessLevel: payload.access_level ?? 'full',
-    // NOTE: `cloud` is NOT in the ~1 s status payload anymore — it's polled slowly via refreshCloud(). We
-    // intentionally omit it here so the existing value is preserved across a status refresh.
-    ponds, ripples, pondViews, rippleViews, pondInfo, refreshes, taps,
+    signedIn: payload.signed_in ?? false,
+    // Structural sharing: unchanged items reuse prior object references so large DAGs only re-render what moved.
+    ponds: prev ? reuseRecord(prev.ponds, ponds) : ponds,
+    ripples: prev ? reuseRecord(prev.ripples, ripples) : ripples,
+    pondRippleIds: prev ? reuseRecord(prev.pondRippleIds, pondRippleIds) : pondRippleIds,
+    pondViews: prev ? reuseRecord(prev.pondViews, pondViews) : pondViews,
+    rippleViews: prev ? reuseRecord(prev.rippleViews, rippleViews) : rippleViews,
+    pondInfo: prev ? reuseRecord(prev.pondInfo, pondInfo) : pondInfo,
+    refreshes: prev ? reuseRecord(prev.refreshes, refreshes) : refreshes,
+    taps: prev ? reuseRecord(prev.taps, taps) : taps,
   };
 }
 
@@ -251,10 +395,23 @@ export interface LiveState extends StatusSlice {
 
   selectedPondId: PondId | null;
   selectedRippleId: RippleId | null;
+  hoveredPondId: PondId | null;
+  setHoveredPond(id: PondId | null): void;
+
+  // Disconnected subgraph navigator: null = show all pipelines; string = PipelineGroup.id.
+  selectedPipelineId: string | null;
+  pipelineInitializedFor: string | null;
+  setSelectedPipeline(id: string | null): void;
+
+  // Smooth pan/zoom focus trigger (incrementing seq so jumping to the same Pond twice still centers).
+  focusRequest: { nodeId: string; seq: number } | null;
+  jumpToPond(id: PondId): void;
+  jumpToRipple(id: RippleId): void;
 
   // Collapsed Ponds hide their Ripples/Trickles in the canvas (header-only). Purely client-side view
-  // state — keyed by pond id, `true` = collapsed.
+  // state — keyed by pond id, `true` = collapsed. Auto-collapses above 8 Ponds on first load.
   collapsedPonds: Record<PondId, boolean>;
+  collapseInitializedFor: string | null;
   toggleCollapse(id: PondId): void;
   setAllCollapsed(collapsed: boolean): void;
 
@@ -276,8 +433,10 @@ export interface LiveState extends StatusSlice {
   windowsByPond: Record<PondId, WindowRow[]>;
 
   refresh(): Promise<void>;
+  refreshRuns(autoSelectFailed?: boolean): Promise<void>;
   refreshCloud(): Promise<void>;  // the cloud gate on its own slow poll (off the ~1 s status loop)
   submitApiKey(key: string): Promise<void>;
+  signOut(): Promise<void>;
   refreshWindows(pond: PondId): Promise<void>;
   refreshRunDetail(): Promise<void>;
   setRunFilter(key: keyof RunFilters, value: boolean): void;
@@ -378,9 +537,11 @@ function closure(seeds: PondId[], adj: Record<string, string[]>): Set<string> {
 export const useLiveStore = create<LiveState>((set, get) => ({
   catchment: null,
   accessLevel: 'full', // until the first /api/status; open Catchments stay 'full'
+  signedIn: false,
   cloud: null,
   ponds: {},
   ripples: {},
+  pondRippleIds: {},
   pondViews: {},
   rippleViews: {},
   pondInfo: {},
@@ -393,7 +554,34 @@ export const useLiveStore = create<LiveState>((set, get) => ({
 
   selectedPondId: null,
   selectedRippleId: null,
+  hoveredPondId: null,
+  setHoveredPond: (id) => set((s) => (s.hoveredPondId === id ? s : { hoveredPondId: id })),
+  selectedPipelineId: null,
+  pipelineInitializedFor: null,
+  setSelectedPipeline: (id) => {
+    const s = get();
+    const key = s.catchment?.id || s.catchment?.name;
+    savePipeline(key, id);
+    let dropSelection = false;
+    if (id !== null && s.selectedPondId) {
+      const groups = computePipelines(s.ponds);
+      const target = groups.find((g) => g.id === id);
+      if (target && !target.pondIds.includes(s.selectedPondId)) {
+        dropSelection = true;
+      }
+    }
+    set({
+      selectedPipelineId: id,
+      hoveredPondId: null,
+      ...(dropSelection
+        ? { selectedPondId: null, selectedRippleId: null, selectedRun: null, selectedPondRuns: [] }
+        : {}),
+    });
+    if (dropSelection) void get().refreshRuns();
+  },
+  focusRequest: null,
   collapsedPonds: {},
+  collapseInitializedFor: null,
   catalogOpen: false,
   setCatalogOpen: (open) => set({ catalogOpen: open }),
   dataViewerPondId: null,
@@ -443,18 +631,59 @@ export const useLiveStore = create<LiveState>((set, get) => ({
     } catch {
       /* leave the last lineage in place */
     }
-    const next = transformStatus(payload);
+    const cur = get();
+    const next = transformStatus(payload, cur);
+    const catchmentKey = next.catchment?.id || next.catchment?.name || 'default';
+
+    // Initialize collapse state once per Catchment: restore user preference from localStorage,
+    // otherwise auto-collapse all Ponds with Ripples when the Catchment has more than 8 Ponds.
+    let collapsedPatch: Partial<LiveState> = {};
+    if (cur.collapseInitializedFor !== catchmentKey && Object.keys(next.ponds).length > 0) {
+      const saved = loadSavedCollapsed(catchmentKey);
+      if (saved) {
+        collapsedPatch = { collapsedPonds: saved, collapseInitializedFor: catchmentKey };
+      } else {
+        const auto: Record<PondId, boolean> = {};
+        if (Object.keys(next.ponds).length > AUTO_COLLAPSE_THRESHOLD) {
+          for (const pid of Object.keys(next.pondRippleIds)) auto[pid] = true;
+        }
+        collapsedPatch = { collapsedPonds: auto, collapseInitializedFor: catchmentKey };
+      }
+    }
+
+    // Initialize pipeline selection once per Catchment: restore browser preference (including "All"),
+    // otherwise default to the first (largest) pipeline whenever 2+ disconnected pipelines exist.
+    let pipelinePatch: Partial<LiveState> = {};
+    if (Object.keys(next.ponds).length > 0) {
+      const groups = computePipelines(next.ponds);
+      if (cur.pipelineInitializedFor !== catchmentKey) {
+        const savedPipe = loadSavedPipeline(catchmentKey);
+        pipelinePatch = {
+          selectedPipelineId: resolveInitialPipeline(groups, savedPipe),
+          pipelineInitializedFor: catchmentKey,
+        };
+      } else if (cur.selectedPipelineId && !groups.some((g) => g.id === cur.selectedPipelineId)) {
+        pipelinePatch = {
+          selectedPipelineId: groups.length > 1 ? groups[0].id : null,
+        };
+      }
+    }
+
     // Drop a selection whose Pond has vanished (e.g. it was just removed) so the Sidebar doesn't hold a
-    // ghost and the canvas re-frames to what's left (see the fit-all fallback in DagCanvas).
-    const sel = get().selectedPondId;
+    // ghost and the canvas re-frames to what's left.
+    const sel = cur.selectedPondId;
     const cleared = sel && !next.ponds[sel]
       ? { selectedPondId: null, selectedRippleId: null }
       : {};
     set({
-      ...next, ...cleared, lineage, statusVersion: payload.version,
+      ...next, ...collapsedPatch, ...pipelinePatch, ...cleared, lineage, statusVersion: payload.version,
       now: Date.now(), connected: true, error: null, needsKey: false,
     });
 
+    await get().refreshRuns();
+  },
+
+  async refreshRuns(autoSelectFailed = false) {
     const s = get();
     const pond = focusPond(s);
     const limit = s.runLimit;
@@ -463,11 +692,18 @@ export const useLiveStore = create<LiveState>((set, get) => ({
         fetchRuns({ pond, lineage: s.runFilters.lineage, ripples: s.runFilters.ripples, limit }),
         pond ? fetchRuns({ pond, lineage: false, ripples: true, limit: 60 }) : Promise.resolve([]),
       ]);
-      // Fewer rows than the window means we've reached the oldest run (also true once at the cap).
+      const mappedFeed = feed.map(mapRun);
+      const mappedOwn = ownRuns.map(mapRun);
+      let nextSelectedRun = get().selectedRun;
+      if (autoSelectFailed && pond && get().pondInfo[pond]?.isFailed) {
+        const latestFailed = mappedOwn.find((r) => r.status === 'failed');
+        if (latestFailed) nextSelectedRun = latestFailed;
+      }
       set({
-        runs: feed.map(mapRun),
-        selectedPondRuns: ownRuns.map(mapRun),
+        runs: mappedFeed,
+        selectedPondRuns: mappedOwn,
         runsAtEnd: feed.length < limit || limit >= RUN_MAX,
+        ...(nextSelectedRun !== get().selectedRun ? { selectedRun: nextSelectedRun } : {}),
       });
     } catch {
       /* history is non-critical; leave the last good feed in place */
@@ -476,8 +712,22 @@ export const useLiveStore = create<LiveState>((set, get) => ({
   },
 
   async submitApiKey(key: string) {
-    setApiKey(key.trim() || null);
-    await get().refresh(); // a wrong key just re-raises 401 → the prompt stays up
+    if (!key.trim()) return;
+    try {
+      if (!(await signIn(key.trim()))) return; // refused: the prompt stays up
+    } catch (e) {
+      set({ error: e instanceof Error ? e.message : String(e) });
+      return;
+    }
+    await get().refresh();
+  },
+
+  async signOut() {
+    try {
+      await apiSignOut();
+    } finally {
+      set({ connected: false, needsKey: true, signedIn: false });
+    }
   },
 
   async refreshRunDetail() {
@@ -506,14 +756,14 @@ export const useLiveStore = create<LiveState>((set, get) => ({
   setRunFilter(key, value) {
     // Changing the feed resets the scroll window to the first page.
     set((s) => ({ runFilters: { ...s.runFilters, [key]: value }, runLimit: RUN_PAGE, runsAtEnd: false }));
-    get().refresh();
+    void get().refreshRuns();
   },
 
   loadMoreRuns() {
     const s = get();
     if (s.loadingMore || s.runsAtEnd || s.runLimit >= RUN_MAX) return;
     set({ loadingMore: true, runLimit: Math.min(s.runLimit + RUN_PAGE, RUN_MAX) });
-    get().refresh().finally(() => set({ loadingMore: false }));
+    void get().refreshRuns().finally(() => set({ loadingMore: false }));
   },
 
   selectRun(run) {
@@ -522,22 +772,95 @@ export const useLiveStore = create<LiveState>((set, get) => ({
   },
 
   selectPond(id) {
-    set({ selectedPondId: id, selectedRippleId: null, selectedPondRuns: [], runLimit: RUN_PAGE, runsAtEnd: false });
+    set({
+      selectedPondId: id,
+      selectedRippleId: null,
+      selectedRun: null,
+      hoveredPondId: null,
+      selectedPondRuns: [],
+      runLimit: RUN_PAGE,
+      runsAtEnd: false,
+    });
     // Windows live on Inlets (batch availability) and on Spouts (delivery throttle).
-    if (id && (get().ponds[id]?.sources.length === 0 || get().ponds[id]?.isSpout)) get().refreshWindows(id);
-    get().refresh();
+    if (id && (get().ponds[id]?.sources.length === 0 || get().ponds[id]?.isSpout)) void get().refreshWindows(id);
+    void get().refreshRuns(true);
   },
   selectRipple(id) {
     const pondId = id ? get().ripples[id]?.pondId ?? null : null;
-    set({ selectedRippleId: id, selectedPondId: pondId, selectedPondRuns: [], runLimit: RUN_PAGE, runsAtEnd: false });
-    get().refresh();
+    set({
+      selectedRippleId: id,
+      selectedPondId: pondId,
+      selectedRun: null,
+      hoveredPondId: null,
+      selectedPondRuns: [],
+      runLimit: RUN_PAGE,
+      runsAtEnd: false,
+    });
+    void get().refreshRuns();
   },
   clearSelection() {
-    set({ selectedPondId: null, selectedRippleId: null, selectedPondRuns: [], runLimit: RUN_PAGE, runsAtEnd: false });
+    set({
+      selectedPondId: null,
+      selectedRippleId: null,
+      selectedRun: null,
+      hoveredPondId: null,
+      selectedPondRuns: [],
+      runLimit: RUN_PAGE,
+      runsAtEnd: false,
+    });
+    void get().refreshRuns();
+  },
+
+  jumpToPond(id) {
+    const s = get();
+    if (!s.ponds[id]) return;
+    // If filtered to a pipeline that doesn't contain this Pond, switch to the Pond's pipeline.
+    let nextPipeline = s.selectedPipelineId;
+    if (nextPipeline) {
+      const groups = computePipelines(s.ponds);
+      const cur = groups.find((g) => g.id === nextPipeline);
+      if (!cur || !cur.pondIds.includes(id)) {
+        const target = groups.find((g) => g.pondIds.includes(id));
+        nextPipeline = target ? target.id : null;
+        savePipeline(s.catchment?.id || s.catchment?.name, nextPipeline);
+      }
+    }
+    const seq = (s.focusRequest?.seq ?? 0) + 1;
+    set({ selectedPipelineId: nextPipeline, focusRequest: { nodeId: id, seq } });
+    get().selectPond(id);
+  },
+
+  jumpToRipple(id) {
+    const s = get();
+    const r = s.ripples[id];
+    if (!r) return;
+    // Expand the parent Pond so the Ripple is visible on the canvas.
+    if (s.collapsedPonds[r.pondId]) {
+      const nextCollapsed = { ...s.collapsedPonds, [r.pondId]: false };
+      saveCollapsed(s.catchment?.id || s.catchment?.name, nextCollapsed);
+      set({ collapsedPonds: nextCollapsed });
+    }
+    let nextPipeline = get().selectedPipelineId;
+    if (nextPipeline) {
+      const groups = computePipelines(get().ponds);
+      const cur = groups.find((g) => g.id === nextPipeline);
+      if (!cur || !cur.pondIds.includes(r.pondId)) {
+        const target = groups.find((g) => g.pondIds.includes(r.pondId));
+        nextPipeline = target ? target.id : null;
+        savePipeline(s.catchment?.id || s.catchment?.name, nextPipeline);
+      }
+    }
+    const seq = (get().focusRequest?.seq ?? 0) + 1;
+    set({ selectedPipelineId: nextPipeline, focusRequest: { nodeId: id, seq } });
+    get().selectRipple(id);
   },
 
   toggleCollapse(id) {
-    set((s) => ({ collapsedPonds: { ...s.collapsedPonds, [id]: !s.collapsedPonds[id] } }));
+    set((s) => {
+      const next = { ...s.collapsedPonds, [id]: !s.collapsedPonds[id] };
+      saveCollapsed(s.catchment?.id || s.catchment?.name, next);
+      return { collapsedPonds: next };
+    });
   },
   openDataViewer(id) {
     set({ dataViewerPondId: id });
@@ -546,11 +869,12 @@ export const useLiveStore = create<LiveState>((set, get) => ({
     set({ dataViewerPondId: null });
   },
   setAllCollapsed(collapsed) {
-    // Only Ponds that actually own Ripples can collapse — a Draw (ripple-less) has nothing to hide.
+    const s = get();
     const next: Record<PondId, boolean> = {};
     if (collapsed) {
-      for (const r of Object.values(get().ripples)) next[r.pondId] = true;
+      for (const pid of Object.keys(s.pondRippleIds)) next[pid] = true;
     }
+    saveCollapsed(s.catchment?.id || s.catchment?.name, next);
     set({ collapsedPonds: next });
   },
 

@@ -279,7 +279,9 @@ A Tap on an App has no key, because requests already come through the Catchment.
 
 ## Access
 
-An open Catchment, or one behind a hosting platform's sign-in, lets every request through to its Apps. With [API keys](running_on_a_server.md#create-the-catchment), a request needs a key at any level, read included: a program sends it as a bearer token, and a browser gets a small sign-in page once, which keeps the key in a cookie for `/apps/`. The web UI's Open button signs the new tab in with the key the UI already holds. The key is removed before the request reaches the App.
+An open Catchment, or one behind a hosting platform's sign-in, lets every request through to its Apps. With [API keys](running_on_a_server.md#create-the-catchment), a request needs a key at any level, read included: a program sends it as a bearer token, and a browser gets a small sign-in page once, which keeps the key in a cookie for `/apps/`. Signing in to the web UI signs the browser in to the Catchment's Apps too, so its Open button needs no second sign-in. The key is removed before the request reaches the App.
+
+Apps are served from the same address as the web UI, so treat an App's code as trusted. The browser keeps the key where no page can read it, an App's included, and the API refuses requests from an App's pages that rely on the web UI's sign-in. Even so, a script written to work around that can act for whoever is signed in to the web UI in that browser. Only deploy Apps you trust on a Catchment people manage from the web UI, or serve them from an [Edge](serving_apps_from_an_edge.md) at an address of its own.
 
 Anything finer, such as single sign-on or a list of who may see a dashboard, is up to the App itself.
 

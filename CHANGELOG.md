@@ -2,6 +2,48 @@
 
 Notable changes per release. Versions before 0.5.0 are recorded in the git history and the `v*` tags.
 
+## 0.11.0 — unreleased
+
+A redesigned web UI, tracking of what Runs use, and memory that fits many small Ponds. Needs `duckstring-trickle`
+0.4.0, as 0.10.0 did.
+
+### The web UI
+
+- **Canvas**: a new look for Ponds, Ripples and the lines between them, which are routed around Ponds instead of
+  across them. A toolbar finds a Pond or Ripple by name, shows one pipeline at a time where the Catchment has
+  several, lists what is running and waiting, and steps through failed and blocked Ponds. Right-click a Pond for its
+  actions.
+- **Resources**: Options has a Resources panel with the memory budget and what is using it, and a Pond's sidebar
+  charts the memory and CPU of its recent Runs.
+- **Sign-in**: the UI keeps its API key in an httponly cookie instead of the browser's localStorage, where an App's
+  script on the same address could read it. Existing sign-ins carry over the next time the UI loads. Signing in
+  covers the Catchment's Apps too, and Options has Sign out.
+
+### Memory and resources
+
+- **Resource tracking**: Ducks report the memory and CPU of each Run, and the Catchment samples its Apps and its
+  PostgreSQL for Records. The last three Runs of each Pond keep their samples, and totals are kept by day, month and
+  year. `GET /api/catchment/resources` and `GET /api/ponds/{name}/resources` give both.
+- **Small Ponds share a slot**: a Pond declaring less `memory` than a memory slot now takes only what it declares (at
+  least 256 MB), so several run in the room one took before. Declare a Run's peak: DuckDB's limit is what's
+  declared, and a Run that needs more spills to disk.
+- **Overrides without a redeploy**: `duckstring duck set POND --memory 2GB` replaces what a Pond declares, and
+  `duckstring catchment settings --run-slots N --memory-budget SIZE` sets how the machine's memory is shared.
+- **Idle Ducks give way**: when Runs in flight and idle Ducks would pass the machine's memory, the longest idle Ducks
+  stop first.
+
+### Other changes
+
+- **Shared secrets**: `duckstring catchment settings --shared-secrets API_KEY` gives a secret to every Pond and App
+  without declaring it in each `[pond] secrets`.
+- `/api/status` gives the Duckstring version the Catchment runs, and when each running Pond's Runs started.
+- Migration `048` adds resource tracking. It applies on start, and a 0.10.0 Catchment upgrades in place.
+
+### Fixes
+
+- `POST /api/ponds/{name}/duck` changes only the fields it's sent. Before, changing one compute setting in the web UI
+  cleared the Pond's others.
+
 ## 0.10.0 — 2026-12-12
 
 Edges: Apps served away from the Catchment, near the people using them, from files the Catchment publishes. Also

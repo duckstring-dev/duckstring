@@ -358,7 +358,7 @@ def _request_headers(conn, strip_bearer: bool, prefix: str) -> list[tuple[str, s
         if lk in _HOP or (lk == "authorization" and strip_bearer):
             continue
         if lk == "cookie":
-            v = "; ".join(c for c in v.split("; ") if not c.startswith(f"{COOKIE}="))
+            v = "; ".join(c for c in v.split("; ") if not c.startswith((f"{COOKIE}=", f"{auth.SESSION_COOKIE}=")))
             if not v:
                 continue
         out.append((k, v))

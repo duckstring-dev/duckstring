@@ -1,9 +1,9 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { useLiveStore } from '@/lib/store';
-import { BATCH_OPS, type BatchOp } from '@/lib/api';
+import { BATCH_OPS, stripHashKey, type BatchOp } from '@/lib/api';
 import { useIsMobile, useIsShort } from '@/lib/useIsMobile';
 import { DagCanvas } from './DagCanvas';
 import { Sidebar, TracePanel } from './Sidebar';
@@ -17,8 +17,8 @@ import { TopBar } from './OptionsMenu';
 const POLL_MS = 1000;
 
 // Shown when the Catchment answers 401 (it was started with --key / --generate-key). The key is
-// kept in localStorage and sent as a Bearer header on every request; a wrong key re-raises 401 so
-// the prompt simply stays up.
+// handed to the Catchment, which keeps it in an httponly cookie for this browser; a refused key
+// leaves the prompt up.
 function KeyPrompt() {
   const submitApiKey = useLiveStore((s) => s.submitApiKey);
   const [value, setValue] = useState('');
@@ -313,42 +313,99 @@ function SelectorBanner() {
   );
 }
 
+const SANS = "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+const BOTTOM_H_KEY = 'duckstring.bottomHeight';
+const BOTTOM_OPEN_KEY = 'duckstring.bottomOpen';
+
+function loadBottomHeight(): number {
+  try {
+    const v = Number(window.localStorage.getItem(BOTTOM_H_KEY));
+    if (v >= 140 && v <= 520) return v;
+  } catch {}
+  return 240;
+}
+
+const noSubscription = () => () => {};
+
+function loadBottomOpen(): boolean {
+  try {
+    const v = window.localStorage.getItem(BOTTOM_OPEN_KEY);
+    if (v === '0') return false;
+  } catch {}
+  return true;
+}
+
 export function App() {
   const refresh = useLiveStore((s) => s.refresh);
   const needsKey = useLiveStore((s) => s.needsKey);
+  const failedCount = useLiveStore((s) =>
+    Object.values(s.pondViews).filter((v) => v.status === 'failed' || v.status === 'killed').length,
+  );
   const isMobile = useIsMobile();
   const isShort = useIsShort();
   const appId = useSelectedApp();
-  const panelHeight = isShort ? '100%' : 260;
+  // The desktop bottom panel's saved state: the defaults while prerendered and hydrating, then what this browser
+  // saved, until changed here.
+  const savedOpen = useSyncExternalStore(noSubscription, loadBottomOpen, () => true);
+  const savedHeight = useSyncExternalStore(noSubscription, loadBottomHeight, () => 240);
+  const [openChoice, setOpenChoice] = useState<boolean | null>(null);
+  const [heightChoice, setBottomHeight] = useState<number | null>(null);
+  const bottomOpen = openChoice ?? savedOpen;
+  const bottomHeight = heightChoice ?? savedHeight;
+
+  const toggleBottom = () => {
+    const next = !bottomOpen;
+    setOpenChoice(next);
+    try { window.localStorage.setItem(BOTTOM_OPEN_KEY, next ? '1' : '0'); } catch {}
+  };
+
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = bottomHeight;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(140, Math.min(520, Math.round(startH + (startY - ev.clientY))));
+      setBottomHeight(next);
+    };
+    const onUp = (ev: MouseEvent) => {
+      const finalH = Math.max(140, Math.min(520, Math.round(startH + (startY - ev.clientY))));
+      try { window.localStorage.setItem(BOTTOM_H_KEY, String(finalH)); } catch {}
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const panelHeight = isShort ? '100%' : bottomHeight;
   const bottom = appId ? (
-        <div style={{ display: 'flex', flex: isShort ? 1 : undefined, height: panelHeight, minHeight: 0, borderTop: isShort ? undefined : '1px solid #27272a' }}>
+        <div style={{ display: 'flex', flex: isShort ? 1 : undefined, height: panelHeight, minHeight: 0 }}>
           <div style={{ flex: 1, minWidth: 0 }}>
             <AppInstances pondId={appId} />
           </div>
-          {/* Under the sidebar, as for a Pond: the App's data timing (interval and age). */}
-          <div style={{ width: 320, minWidth: 320, borderLeft: '1px solid #27272a' }}>
+          <div style={{ width: 320, minWidth: 320, borderLeft: '1px solid rgba(255, 255, 255, 0.08)' }}>
             <TracePanel />
           </div>
         </div>
   ) : (
-        <div style={{ display: 'flex', flex: isShort ? 1 : undefined, height: panelHeight, minHeight: 0, borderTop: isShort ? undefined : '1px solid #27272a' }}>
-          <div style={{ flex: 1, minWidth: 0, borderRight: '1px solid #27272a' }}>
+        <div style={{ display: 'flex', flex: isShort ? 1 : undefined, height: panelHeight, minHeight: 0 }}>
+          <div style={{ flex: 1, minWidth: 0, borderRight: '1px solid rgba(255, 255, 255, 0.08)' }}>
             <RunHistory />
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
             <RunDetail />
           </div>
-          {/* Bottom-right quadrant — aligned under the 320px sidebar: the selected node's run timing. */}
-          <div style={{ width: 320, minWidth: 320, borderLeft: '1px solid #27272a' }}>
+          <div style={{ width: 320, minWidth: 320, borderLeft: '1px solid rgba(255, 255, 255, 0.08)' }}>
             <TracePanel />
           </div>
         </div>
   );
 
+  useEffect(() => stripHashKey(), []);
+
   useEffect(() => {
     // Long-poll loop: refresh() holds (via /api/status?since=) until the engine state changes, then
-    // resolves at once, so the UI tracks state changes instantly rather than on a fixed timer. A short
-    // gap between iterations (longer while disconnected) avoids a hot loop on instant returns/errors.
+    // resolves at once, so the UI tracks state changes instantly rather than on a fixed timer.
     let alive = true;
     (async () => {
       while (alive) {
@@ -357,27 +414,18 @@ export function App() {
         await new Promise((r) => setTimeout(r, useLiveStore.getState().connected ? 100 : POLL_MS));
       }
     })();
-    // A separate lightweight clock so freshness "age" keeps counting up between state changes.
-    const clock = setInterval(() => useLiveStore.setState({ now: Date.now() }), POLL_MS);
-    // The cloud gate is EVENT-DRIVEN, not polled: fetched once on load, then only when a surface that
-    // uses it opens (the Cloud menu, a Pond's Options modal). It changes on user actions the Cloud menu
-    // sees live, or a rare external creds-expiry that a menu-open (or a Duck launch failure) catches.
     void useLiveStore.getState().refreshCloud();
     return () => {
       alive = false;
-      clearInterval(clock);
     };
   }, [refresh]);
 
   return (
-    <div className="ds-app" style={{ display: 'flex', flexDirection: 'column', width: '100%', overflow: 'hidden', fontFamily: 'ui-monospace, SFMono-Regular, monospace' }}>
+    <div className="ds-app" style={{ display: 'flex', flexDirection: 'column', width: '100%', overflow: 'hidden', background: '#07090c', fontFamily: SANS }}>
       {needsKey && <KeyPrompt />}
-      {/* One modal serves both the Catalog (Options → Catalog) and the per-Pond Data Viewer (table icon). */}
       <DataViewerModal />
-      {/* Mobile: the TopBar is a full-width page header pinned above everything (desktop floats it on the canvas). */}
       {isMobile && <TopBar />}
       <SelectorBanner />
-      {/* On mobile the sidebar drops below the canvas as a collapsible bottom sheet. */}
       <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', flex: 1, minHeight: 0 }}>
         <ReactFlowProvider>
           <div style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
@@ -391,7 +439,49 @@ export function App() {
       ) : isShort ? (
         <ShortBottom label={appId ? 'INSTANCES' : 'RUNS'}>{bottom}</ShortBottom>
       ) : (
-        bottom
+        <div style={{ display: 'flex', flexDirection: 'column', flexShrink: 0, background: '#0b0e14', borderTop: '1px solid rgba(203, 213, 225, 0.1)' }}>
+          {bottomOpen && (
+            <div
+              onMouseDown={startResize}
+              title="Drag to resize"
+              style={{
+                height: 4,
+                cursor: 'ns-resize',
+                background: 'transparent',
+                marginTop: -2,
+                zIndex: 5,
+              }}
+            />
+          )}
+          <div
+            onClick={toggleBottom}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              height: 28,
+              padding: '0 12px',
+              background: '#0e121a',
+              borderBottom: bottomOpen ? '1px solid rgba(203, 213, 225, 0.08)' : 'none',
+              cursor: 'pointer',
+              userSelect: 'none',
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 10.5, fontWeight: 600, color: '#71717a', letterSpacing: '0.07em', textTransform: 'uppercase' }}>
+              <span>{bottomOpen ? '▾' : '▸'}</span>
+              <span>{appId ? 'App Instances & Resources' : 'Runs, Timing & Resources'}</span>
+              {!bottomOpen && failedCount > 0 && (
+                <span style={{ color: '#f87171', fontWeight: 600, textTransform: 'none', letterSpacing: 0 }}>
+                  · {failedCount} failed
+                </span>
+              )}
+            </span>
+            <span style={{ fontSize: 10, color: '#52525b' }}>
+              {bottomOpen ? 'Hide' : 'Show'}
+            </span>
+          </div>
+          {bottomOpen && bottom}
+        </div>
       )}
     </div>
   );

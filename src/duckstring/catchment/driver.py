@@ -65,6 +65,7 @@ from ..trickle_io import first_row
 from . import app_scaling, providers
 from .edges import EdgesMixin
 from .puddles import PuddlesMixin
+from .secrets import check_secret_names
 from .shares import SharesMixin
 from .taps import TapsMixin
 
@@ -74,6 +75,7 @@ _log = logging.getLogger("duckstring.catchment")
 # DUCKSTRING_RUN_SLOTS slots (0 turns the gate off), each worth budget / slots. The budget is
 # DUCKSTRING_MEMORY_BUDGET, else 80% of physical memory less 2 GB for the Catchment and the OS. A Duck with
 # nothing in flight drops to DUCKSTRING_IDLE_MEMORY, which releases DuckDB's cache.
+SHARED_SECRETS_KEY = "shared_secrets"  # catchment_setting: a JSON list of names every Pond and App gets
 _DEFAULT_RUN_SLOTS = 4
 _DEFAULT_IDLE_MEMORY = "256MB"
 _MIN_DUCKDB_GRANT = 256 * 10**6  # never set DuckDB below this
@@ -82,6 +84,15 @@ _MIN_DUCKDB_GRANT = 256 * 10**6  # never set DuckDB below this
 # set aside at most this share of the budget, so Pond Runs always keep the rest. An App that declares nothing sets
 # nothing aside; its DuckDB is held to _MIN_DUCKDB_GRANT, small enough for the headroom outside the budget.
 _APP_SHARE = 0.5
+# Idle Ducks under memory pressure (2026-12-15, bench/memory_alloc in duckstring-blog): an idle Duck on the
+# Catchment's machine holds about 200 MB (its process and its idle-limited cache) until it is reaped, outside the
+# slots. Many of them beside full slots passed the machine's memory and the kernel killed Runs, over and over.
+# Counting them against the slots instead cost whole slots on big machines. So they yield: when the Runs in
+# flight (their grants and their Ducks' processes) and the idle Ducks would pass the machine's memory, less
+# what the OS and the Catchment keep, the longest idle Ducks are stopped first, as the reaper would.
+_IDLE_DUCK_BYTES = 200 * 10**6
+_DUCK_PROCESS_BYTES = 150 * 10**6
+_PRESSURE_STOP_AGAIN = timedelta(seconds=30)  # a stopped Duck still exiting isn't sent another shutdown sooner
 _RECORDS_KEY = "#records"  # the managed Records PostgreSQL's entry in app_reserved (never a Pond key)
 
 
@@ -98,12 +109,8 @@ def _run_slots() -> int:
         return _DEFAULT_RUN_SLOTS
 
 
-def _memory_budget() -> int:
-    from ..core import parse_size
-
-    raw = os.environ.get("DUCKSTRING_MEMORY_BUDGET")
-    if raw:
-        return parse_size(raw)
+def _physical_memory() -> int:
+    """The machine's memory, or its container's limit when lower (16 GB when neither can be read)."""
     try:
         physical = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
     except (ValueError, OSError, AttributeError):
@@ -111,6 +118,16 @@ def _memory_budget() -> int:
     limit = _container_memory_limit()
     if limit is not None:
         physical = min(physical, limit)
+    return physical
+
+
+def _memory_budget() -> int:
+    from ..core import parse_size
+
+    raw = os.environ.get("DUCKSTRING_MEMORY_BUDGET")
+    if raw:
+        return parse_size(raw)
+    physical = _physical_memory()
     # What the slots' DuckDB limits don't cover: the Catchment (about 90 MB idle), each Duck's process (about 70 MB
     # before DuckDB holds anything), the OS and the allocators' slack. 2 GB from 8 GB up; a quarter of a smaller
     # machine, where 2 GB left a 2 to 4 GB machine one Duck's worth or less (measured 2026-12-09, plans/memory-budget.md).
@@ -391,12 +408,13 @@ def _duck_override_row(row) -> dict:
     dedicated-Duck deployment config (JSON; plans/compute-config-ui.md), carrying its provider + AWS
     image/AMI/VPC/IAM settings."""
     keys = ("duck_target", "dedicated_instance_type", "dedicated_auto_stop",
-            "flock_mode", "flock_engine", "oom_policy", "deploy_config", "flock_accept")
+            "flock_mode", "flock_engine", "oom_policy", "deploy_config", "flock_accept", "memory_bytes")
     if row is None:
         return {k: None for k in keys}
     o = dict(zip(keys, row, strict=True))
     o["dedicated_auto_stop"] = None if o["dedicated_auto_stop"] is None else bool(o["dedicated_auto_stop"])
     o["deploy_config"] = _load_json(o["deploy_config"])
+    o["memory_bytes"] = None if o["memory_bytes"] is None else int(o["memory_bytes"])
     return o
 
 
@@ -430,6 +448,7 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
         self.base_url = base_url
         self.launcher = launcher
         self.lock = getattr(db, "lock", None) or threading.RLock()  # the connection's (see db.Connection)
+        self._shared_secrets: list[str] | None = None  # the shared_secrets setting, read once (shared_secrets)
         self.state = EngineState()
         # All dicts below are keyed by the pond key "{name}@{major}" — one entry per major line.
         self.meta: dict[str, dict] = {}  # key -> {name, major, version_id, version, source_path, ...}
@@ -448,8 +467,15 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
         # Memory slots (plans/memory-budget.md): how many, the machine's budget, and the memory each Pond's
         # Ripples declare (the largest, DuckDB and Python together; it decides the Pond's slot need).
         # ``_memory_retry``: Ponds retried with every slot after running out of memory, until a Run succeeds.
+        from .resources import ResourceTracker
+
+        self.resources = ResourceTracker()
+        self._run_slots_override: int | None = None
+        self._memory_budget_override: int | None = None
         self.run_slots = _run_slots()
         self.memory_budget = _memory_budget()
+        self.physical_memory = _physical_memory()
+        self._pressure_stopped: dict[str, datetime] = {}  # key -> when an idle Duck was stopped to free memory
         self.idle_memory = os.environ.get("DUCKSTRING_IDLE_MEMORY") or _DEFAULT_IDLE_MEMORY
         self.declared_memory: dict[str, int] = {}
         self._memory_retry: set[str] = set()
@@ -682,7 +708,7 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
                     onc = 0
                 duck_row = first_row(db.execute(
                     "SELECT duck_target, dedicated_instance_type, dedicated_auto_stop, "
-                    "flock_mode, flock_engine, oom_policy, deploy_config, flock_accept FROM pond_duck "
+                    "flock_mode, flock_engine, oom_policy, deploy_config, flock_accept, memory_bytes FROM pond_duck "
                     "WHERE pond_id = ?",
                     (pond_id,)
                 ))
@@ -797,6 +823,7 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
                 ponds=ponds, pond_states=pond_states, ripples=ripples,
                 ripple_states=ripple_states, refreshes=refreshes,
             )
+            self._load_resource_settings()
             self._configure_slots()
             self._load_taps(pondid_to_key)
             self._load_puddles()
@@ -831,24 +858,76 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
             self.jobs = {key: self.jobs.get(key, []) for key in ponds}
             self.state_version += 1  # topology/config (deploy, ducts, windows) changed
 
+    def _load_resource_settings(self, apply_defaults: bool = False) -> None:
+        """Load persisted Catchment-level run_slots and memory_budget overrides (if any)."""
+        from . import cloud
+        from .resources import MEMORY_BUDGET_KEY, RUN_SLOTS_KEY
+
+        raw_slots = cloud.get_setting(self.db, RUN_SLOTS_KEY)
+        if raw_slots not in (None, ""):
+            try:
+                self._run_slots_override = max(0, int(raw_slots))
+            except ValueError:
+                self._run_slots_override = None
+        else:
+            self._run_slots_override = None
+        raw_budget = cloud.get_setting(self.db, MEMORY_BUDGET_KEY)
+        if raw_budget not in (None, ""):
+            try:
+                self._memory_budget_override = max(_MIN_DUCKDB_GRANT, int(raw_budget))
+            except ValueError:
+                self._memory_budget_override = None
+        else:
+            self._memory_budget_override = None
+        if self._run_slots_override is not None:
+            self.run_slots = self._run_slots_override
+        elif apply_defaults:
+            self.run_slots = _run_slots()
+        if self._memory_budget_override is not None:
+            self.memory_budget = self._memory_budget_override
+        elif apply_defaults:
+            self.memory_budget = _memory_budget()
+
+    def _effective_memory(self, key: str) -> int:
+        """A Pond's effective memory need (bytes): operator override ?? declared ripple/pond memory ?? 0."""
+        override = (self.duck_overrides.get(key) or {}).get("memory_bytes")
+        if override is not None:
+            return int(override)
+        return int(self.declared_memory.get(key, 0))
+
     def _memory_status(self, key: str) -> dict | None:
         ps, pond = self.state.pond_states[key], self.state.ponds[key]
         cap = self.state.slot_capacity.get(pond.pool)
-        if cap is None or pond.is_app:  # an App sets its memory aside outside the slots
-            return None
+        declared = self.declared_memory.get(key) or None
+        override = (self.duck_overrides.get(key) or {}).get("memory_bytes")
+        effective = self._effective_memory(key) or None
+        if pond.is_app:  # an App sets its memory aside outside the slots
+            if declared is None and override is None:
+                return None
+            return {"slots": 0, "of": cap or self.run_slots, "need": 0, "waiting_since": None, "position": None,
+                    "declared_bytes": declared, "override_bytes": override, "effective_bytes": effective,
+                    "slot_bytes": self._slot_bytes() if self.run_slots > 0 else None}
+        if cap is None:
+            if declared is None and override is None:
+                return None
+            return {"slots": 0, "of": 0, "need": 0, "waiting_since": None, "position": None,
+                    "declared_bytes": declared, "override_bytes": override, "effective_bytes": effective,
+                    "slot_bytes": None}
         position = None
         if ps.slot_wait_since is not None:
             queue = sorted((q for q, qs in self.state.pond_states.items()
                             if qs.slot_wait_since is not None and self.state.ponds[q].pool == pond.pool),
                            key=lambda q: (self.state.pond_states[q].slot_wait_since, q))
             position = queue.index(key) + 1
-        return {"slots": ps.slots, "of": cap, "need": cap if ps.slot_exclusive else pond.slot_need,
+        return {"slots": round(ps.slots, 3), "of": cap,
+                "need": cap if ps.slot_exclusive else round(pond.slot_need, 3),
                 "waiting_since": _iso(ps.slot_wait_since) if ps.slot_wait_since else None, "position": position,
-                "declared_bytes": self.declared_memory.get(key) or None}
+                "declared_bytes": declared, "override_bytes": override, "effective_bytes": effective,
+                "slot_bytes": self._slot_bytes()}
 
     def _slot_bytes(self) -> int:
         """One slot's worth: the budget the running Apps leave, divided between the slots."""
-        return (self.memory_budget - sum(self.app_reserved.values())) // max(1, self.run_slots)
+        return max(_MIN_DUCKDB_GRANT, (self.memory_budget - sum(self.app_reserved.values())) // max(1, self.run_slots))
 
     def _configure_slots(self) -> None:
         """Gate the Ducks on the Catchment's own machine on memory slots (plans/memory-budget.md): its pool's
@@ -860,8 +939,13 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
         self.state.slot_capacity = {"catchment": self.run_slots}
         slot = self._slot_bytes()
         for key, pond in self.state.ponds.items():
-            declared = 0 if pond.is_app else self.declared_memory.get(key, 0)
-            pond.slot_need = min(self.run_slots, max(1, -(-declared // slot)))
+            effective = 0 if pond.is_app else self._effective_memory(key)
+            if 0 < effective < slot:
+                # Less than a slot: it takes only what it declares (its Run's peak), so small Ponds don't
+                # each hold a slot's worth (2026-12-15, bench/memory_alloc in duckstring-blog).
+                pond.slot_need = min(1.0, max(effective, _MIN_DUCKDB_GRANT) / slot)
+            else:
+                pond.slot_need = min(self.run_slots, max(1, -(-effective // slot)))
         restore_slots(self.state)
 
     def _memory_grant(self, pond: str) -> str | None:
@@ -870,7 +954,7 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
         slots = self.state.pond_states[pond].slots
         if not slots:
             return None
-        return f"{max(slots * self._slot_bytes(), _MIN_DUCKDB_GRANT) // 10**6}MB"
+        return f"{max(int(slots * self._slot_bytes()), _MIN_DUCKDB_GRANT) // 10**6}MB"
 
     def _reconcile_lost_publishes(self) -> None:
         """Pool-loss rollback (plans/persist.md phase 4): make each async_persist Pond's freshness claims
@@ -1893,12 +1977,13 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
         }
 
     _DUCK_OVERRIDE_FIELDS = ("duck_target", "dedicated_instance_type", "dedicated_auto_stop", "deploy_config",
-                             "flock_mode", "flock_engine", "oom_policy", "flock_accept")
+                             "flock_mode", "flock_engine", "oom_policy", "flock_accept", "memory_bytes")
 
-    def set_duck(self, pond: str, clear: bool = False, **fields) -> None:
+    def set_duck(self, pond: str, clear: bool = False, clear_memory: bool = False, **fields) -> None:
         """Set (or with ``clear`` drop) a Pond's compute override (persisted to pond_duck; operator-owned,
-        like retry budgets). Only the fields passed are changed; the rest keep their current override.
-        ``clear`` reverts the Pond to its DECLARED config (pond.toml), else the Catchment default."""
+        like retry budgets). Only the fields passed are changed, and a field passed as ``None`` drops that one
+        override; the rest keep theirs. ``clear`` reverts the Pond to its DECLARED config (pond.toml), else the
+        Catchment default; ``clear_memory`` is ``memory_bytes=None``."""
         fields = {k: v for k, v in fields.items() if k in self._DUCK_OVERRIDE_FIELDS}
         if fields.get("flock_mode") is not None and fields["flock_mode"] not in FLOCK_MODES:
             raise ValueError(f"flock_mode must be one of {', '.join(FLOCK_MODES)}")
@@ -1906,6 +1991,13 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
             raise ValueError(f"oom_policy must be one of {', '.join(OOM_POLICIES)}")
         if fields.get("flock_accept") is not None:
             fields["flock_accept"] = _accept_value(fields["flock_accept"])
+        if "memory_bytes" in fields and fields["memory_bytes"] is not None:
+            mem = int(fields["memory_bytes"])
+            if mem < 0:
+                raise ValueError("memory_bytes must be non-negative")
+            fields["memory_bytes"] = mem if mem > 0 else None
+        if clear_memory:
+            fields["memory_bytes"] = None
         with self.lock:
             pond_id = self.meta[pond]["pond_id"]
             if clear:
@@ -1933,26 +2025,31 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
                     new["deploy_config"] = {"provider": provider, **cloud_deploy.clean(provider, dc), **size}
                 self.db.execute(
                     "INSERT INTO pond_duck (pond_id, duck_target, dedicated_instance_type, "
-                    "dedicated_auto_stop, flock_mode, flock_engine, oom_policy, deploy_config, flock_accept) "
+                    "dedicated_auto_stop, flock_mode, flock_engine, oom_policy, deploy_config, flock_accept, "
+                    "memory_bytes) "
                     "VALUES (:id, :duck_target, :dedicated_instance_type, :dedicated_auto_stop, "
-                    ":flock_mode, :flock_engine, :oom_policy, :deploy_config, :flock_accept) "
+                    ":flock_mode, :flock_engine, :oom_policy, :deploy_config, :flock_accept, :memory_bytes) "
                     "ON CONFLICT(pond_id) DO UPDATE SET duck_target = excluded.duck_target, "
                     "dedicated_instance_type = excluded.dedicated_instance_type, "
                     "dedicated_auto_stop = excluded.dedicated_auto_stop, flock_mode = excluded.flock_mode, "
                     "flock_engine = excluded.flock_engine, oom_policy = excluded.oom_policy, "
-                    "deploy_config = excluded.deploy_config, flock_accept = excluded.flock_accept",
+                    "deploy_config = excluded.deploy_config, flock_accept = excluded.flock_accept, "
+                    "memory_bytes = excluded.memory_bytes",
                     {"id": pond_id, "duck_target": new["duck_target"],
                      "dedicated_instance_type": new["dedicated_instance_type"],
                      "dedicated_auto_stop": (None if new["dedicated_auto_stop"] is None
                                              else int(new["dedicated_auto_stop"])),
                      "flock_mode": new["flock_mode"], "flock_engine": new["flock_engine"],
                      "oom_policy": new["oom_policy"], "flock_accept": new.get("flock_accept"),
-                     "deploy_config": (json.dumps(new["deploy_config"]) if new.get("deploy_config") else None)},
+                     "deploy_config": (json.dumps(new["deploy_config"]) if new.get("deploy_config") else None),
+                     "memory_bytes": new.get("memory_bytes")},
                 )
                 self.duck_overrides[pond] = new
             self.db.commit()
             self._refresh_pool_identities()  # the target moved → the engine's Pool/persist model follows
+            self._configure_slots()
             self.state_version += 1  # the config shows in /api/status
+            self._process(_now())
 
     def _refresh_pool_identities(self) -> None:
         """Recompute each Pond's Pool identity + persist mode in the live engine after a compute-config
@@ -2034,10 +2131,169 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
             "oom_policy": pick("oom_policy"),
             # 'none' (an override accepting nothing over a declaration) reads as no acceptances.
             "flock_accept": None if pick("flock_accept") in (None, "none") else pick("flock_accept"),
-            "declared": decl,
+            "memory_bytes": self._effective_memory(pond) or None,
+            "declared": {**decl, "memory_bytes": self.declared_memory.get(pond) or None},
             "override": {k: o[k] for k in self._DUCK_OVERRIDE_FIELDS},
             "defaults": d,
         }
+
+    # ─── Catchment & Pond resource settings + telemetry ───────────────────────
+
+    def set_resources(
+        self,
+        *,
+        run_slots: int | None = None,
+        reset_run_slots: bool = False,
+        memory_budget: int | str | None = None,
+        reset_memory_budget: bool = False,
+    ) -> dict:
+        """Persist and apply live Catchment concurrency (run_slots) and memory_budget overrides."""
+        from ..core import parse_size
+        from . import cloud
+        from .resources import MEMORY_BUDGET_KEY, RUN_SLOTS_KEY
+
+        parsed_budget: int | None = None
+        if memory_budget is not None and not reset_memory_budget:
+            parsed_budget = parse_size(memory_budget) if isinstance(memory_budget, str) else int(memory_budget)
+            if parsed_budget < _MIN_DUCKDB_GRANT:
+                raise ValueError(f"memory_budget must be at least {_MIN_DUCKDB_GRANT // 10**6} MB")
+        if run_slots is not None and not reset_run_slots:
+            run_slots = int(run_slots)
+            if run_slots < 0:
+                raise ValueError("run_slots must be non-negative (0 disables the gate)")
+
+        with self.lock:
+            if reset_run_slots:
+                cloud.set_setting(self.db, RUN_SLOTS_KEY, None)
+            elif run_slots is not None:
+                cloud.set_setting(self.db, RUN_SLOTS_KEY, str(run_slots))
+            if reset_memory_budget:
+                cloud.set_setting(self.db, MEMORY_BUDGET_KEY, None)
+            elif parsed_budget is not None:
+                cloud.set_setting(self.db, MEMORY_BUDGET_KEY, str(parsed_budget))
+            self._load_resource_settings(apply_defaults=True)
+            self._configure_slots()
+            self.state_version += 1
+            self._process(_now())
+        return self.catchment_resources()
+
+    def record_process_sample(self, scope: str, session_id: str, memory_bytes: int, cpu_percent: float) -> None:
+        with self.lock:
+            self.resources.record_process_sample(self.db, scope, session_id, memory_bytes, cpu_percent)
+            self.db.commit()
+
+    def clear_active_resource(self, scope: str) -> None:
+        with self.lock:
+            self.resources.clear_active(scope)
+
+    def _run_place(self, pond: str) -> str:
+        p = self.state.ponds.get(pond)
+        if p is None or p.pool == "catchment":
+            return "catchment"
+        return p.pool
+
+    def _record_duck_run_resources(self, pond: str, f: str | None, now: datetime, resources: dict | None) -> None:
+        """A Run's resource summary (observability only: a fault here is logged, never raised into the event).
+        Committed with the rest of the event's writes."""
+        try:
+            self._record_duck_run_resources_unsafe(pond, f, now, resources)
+        except Exception:
+            _log.warning("recording the resources of %s at %s failed", pond, f, exc_info=True)
+
+    def _record_duck_run_resources_unsafe(self, pond: str, f: str | None, now: datetime,
+                                          resources: dict | None) -> None:
+        if not f or pond not in self.meta:
+            self.resources.clear_active(pond)
+            return
+        meta = self.meta[pond]
+        pv_id = self._run_version_id(pond, f)
+        row = first_row(self.db.execute(
+            "SELECT started_at FROM pond_run WHERE pond_version_id = ? AND f = ?", (pv_id, f),
+        ))
+        duration_s = 0.0
+        if row and row[0]:
+            try:
+                duration_s = max(0.0, (now - datetime.fromisoformat(row[0].replace("Z", "+00:00"))).total_seconds())
+            except ValueError:
+                duration_s = 0.0
+        self.resources.record_duck_run_finish(
+            self.db, pond, meta["name"], meta["major"], pv_id, f, now, resources,
+            place=self._run_place(pond), duration_s=duration_s,
+        )
+
+    def catchment_resources(self) -> dict:
+        """Catchment-level resource settings, live slot/host snapshot, recent timeline, and period rollups."""
+        from .resources import CATCHMENT_SCOPE, RECORDS_SCOPE, live_host_snapshot
+
+        host = live_host_snapshot()
+        with self.lock:
+            slots_used = sum(
+                ps.slots for k, ps in self.state.pond_states.items()
+                if k in self.state.ponds and self.state.ponds[k].pool == "catchment"
+            )
+            waiting = sorted(
+                (
+                    {"pond": self.meta[k]["name"], "id": k, "need": (
+                        self.run_slots if ps.slot_exclusive else round(self.state.ponds[k].slot_need, 3)),
+                     "waiting_since": _iso(ps.slot_wait_since)}
+                    for k, ps in self.state.pond_states.items()
+                    if ps.slot_wait_since is not None and k in self.state.ponds and self.state.ponds[k].pool == "catchment"
+                ),
+                key=lambda x: (x["waiting_since"], x["id"]),
+            )
+            records_reserved = int(self.app_reserved.get(_RECORDS_KEY, 0))
+            apps_reserved = sum(int(v) for k, v in self.app_reserved.items() if k != _RECORDS_KEY)
+            active_local = self.resources.active_local()
+            records_running = bool(getattr(self, "records", None) and self.records.managed_pid() is not None)
+            recent = self.resources.recent_catchment_timeline(self.db)
+            rollups = self.resources.rollups_for(self.db, CATCHMENT_SCOPE)
+            records_rollups = self.resources.rollups_for(self.db, RECORDS_SCOPE)
+            return {
+                "run_slots": self.run_slots,
+                "default_run_slots": _run_slots(),
+                "run_slots_overridden": self._run_slots_override is not None,
+                "memory_budget_bytes": self.memory_budget,
+                "auto_memory_budget_bytes": _memory_budget(),
+                "memory_budget_overridden": self._memory_budget_override is not None,
+                "slot_bytes": self._slot_bytes() if self.run_slots > 0 else None,
+                "slots_used": round(slots_used, 3),
+                "slots_free": round(max(0, self.run_slots - slots_used), 3) if self.run_slots > 0 else None,
+                "apps_reserved_bytes": apps_reserved,
+                "records_reserved_bytes": records_reserved,
+                "records_running": records_running,
+                "waiting": waiting,
+                "host": host,
+                "active_local": {
+                    k: {"memory_bytes": int(v["memory_bytes"]), "cpu_percent": round(float(v["cpu_percent"]), 2)}
+                    for k, v in active_local.items()
+                },
+                "recent": recent,
+                "rollups": rollups,
+                "records_rollups": records_rollups,
+            }
+
+    def pond_resources(self, key: str) -> dict:
+        """Per-Pond memory config, last-3-runs 15s traces, and daily/monthly/annual rollups."""
+        with self.lock:
+            meta = self.meta[key]
+            pond = self.state.ponds[key]
+            mem_status = self._memory_status(key)
+            traces = (self.resources.process_traces(self.db, key) if pond.is_app
+                      else self.resources.pond_traces(self.db, meta["name"], meta["major"]))
+            rollups = self.resources.rollups_for(self.db, key)
+            return {
+                "id": key,
+                "name": meta["name"],
+                "major": meta["major"],
+                "is_app": pond.is_app,
+                "place": self._run_place(key),
+                "memory": mem_status,
+                "memory_budget_bytes": self.memory_budget,
+                "run_slots": self.run_slots,
+                "slot_bytes": self._slot_bytes() if self.run_slots > 0 else None,
+                "traces": traces,
+                "rollups": rollups,
+            }
 
     # ─── Duck Pools (Catchment-level named remote compute; plans/cloud-config.md) ──
 
@@ -3016,7 +3272,7 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
         (at least ``_MIN_DUCKDB_GRANT``). Raises ``ValueError`` when the running Apps would then set aside more
         than ``_APP_SHARE`` of the budget. Runs in flight keep their grants; the next ones get the smaller slots."""
         with self.lock:
-            declared = self.declared_memory.get(key, 0)
+            declared = self._effective_memory(key)
             if declared and self.run_slots > 0:
                 others = sum(b for k, b in self.app_reserved.items() if k != (slot or key))
                 share = int(self.memory_budget * _APP_SHARE)
@@ -3291,7 +3547,20 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
             kind = payload.get("kind")
             f = payload.get("f")
             status = payload.get("status", "success")
-            if kind == "ripple":
+            if kind == "resource_sample":
+                # Observability only: never refuse the event (a refused event stops the Duck's ordered flush).
+                res = payload.get("resources") or {}
+                if f and pond in self.meta and res.get("sampled_at") and res.get("memory_bytes") is not None:
+                    try:
+                        self.resources.record_duck_sample(
+                            self.db, pond, self._run_version_id(pond, f), f,
+                            res["sampled_at"], res["memory_bytes"], res.get("cpu_percent", 0.0),
+                            place=self._run_place(pond),
+                        )
+                        self.db.commit()
+                    except Exception:
+                        _log.warning("recording a resource sample of %s at %s failed", pond, f, exc_info=True)
+            elif kind == "ripple":
                 rname = payload["ripple"]
                 eid = f"{pond}.{rname}"
                 if eid in self.state.ripple_states:
@@ -3355,6 +3624,7 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
                 self.state = clear_missing_asset(self.state, pond)  # a clean read → the wait (if any) is over
                 self.data_version += 1  # the Pond published new output → the serving surface changed
                 self._finish_pond_run(pond, f, now, changed=payload.get("changed", True))
+                self._record_duck_run_resources(pond, f, now, payload.get("resources"))
                 # Freeze the published output schema as the version's contract (the substrate the
                 # additive gate and min_version enforcement build on).
                 if payload.get("schema"):
@@ -3473,6 +3743,7 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
         self.state = fail_ripple(self.state, eid, now)
         err, tb = payload.get("error"), payload.get("traceback")
         self._fail_pond_run(pond, f, now, err, tb)  # upsert the pond_run row first (ripple_run FK)
+        self._record_duck_run_resources(pond, f, now, payload.get("resources"))
         self._record_ripple_run(
             pond, rname, f, "failed",
             started_at=payload.get("started_at"),
@@ -4406,6 +4677,38 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
                 # Idle: the Duck trims the overwrite versions no Sink still reads before it exits.
                 self._enqueue_job(name, {"kind": "shutdown", "retain_from": self._retain_from(name)})
                 self._idle_since.pop(name, None)
+        self._stop_idle_under_pressure(now)
+
+    def _stop_idle_under_pressure(self, now: datetime) -> None:
+        """Stop idle Ducks on the Catchment's machine, longest idle first, while the Runs in flight and the idle
+        Ducks would pass the machine's memory (see ``_IDLE_DUCK_BYTES``). Only with slots on: without them every
+        Duck may take DuckDB's default share and nothing here would be a fair account."""
+        if self.run_slots <= 0 or "catchment" not in self.state.slot_capacity:
+            return
+        for name, at in list(self._pressure_stopped.items()):
+            if now - at >= _PRESSURE_STOP_AGAIN or name not in self.state.ponds:
+                self._pressure_stopped.pop(name, None)
+        slot = self._slot_bytes()
+        held = 0
+        idle: list[tuple[datetime, str]] = []
+        for name, pond in self.state.ponds.items():
+            if pond.pool != "catchment" or pond.is_draw or pond.is_spout or pond.is_app:
+                continue
+            ps = self.state.pond_states[name]
+            if ps.slots:
+                held += int(ps.slots * slot) + _DUCK_PROCESS_BYTES
+            elif name in self._idle_since and name not in self._pressure_stopped:
+                idle.append((self._idle_since[name], name))
+        held += sum(self.app_reserved.values())
+        limit = self.physical_memory - min(10**9, self.physical_memory // 8)
+        held += _IDLE_DUCK_BYTES * len(idle)
+        for _, name in sorted(idle):
+            if held <= limit:
+                break
+            self._enqueue_job(name, {"kind": "shutdown", "retain_from": self._retain_from(name)})
+            self._idle_since.pop(name, None)
+            self._pressure_stopped[name] = now
+            held -= _IDLE_DUCK_BYTES
 
     # ─── History + persistence ────────────────────────────────────────────────
 
@@ -4534,13 +4837,40 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
 
     # ─── Version contract (schema) ───────────────────────────────────────────────
 
+    def shared_secrets(self) -> list[str]:
+        """The secrets every Pond and App gets as if it had declared them (the ``shared_secrets`` setting)."""
+        if self._shared_secrets is None:
+            from .cloud import get_setting
+
+            with self.lock:
+                raw = get_setting(self.db, SHARED_SECRETS_KEY)
+            self._shared_secrets = json.loads(raw) if raw else []
+        return list(self._shared_secrets)
+
+    def set_shared_secrets(self, names: list[str]) -> list[str]:
+        """Name the secrets every Pond and App gets, without declaring them in ``[pond] secrets``. Each is
+        resolved as a declared one is (the secret store, else this Catchment's environment), so a value set or
+        rotated later reaches each Run at its next job and each App instance at its next start. An empty list
+        removes the setting."""
+        from .cloud import set_setting
+
+        names = check_secret_names(names, "shared secrets")
+        with self.lock:
+            set_setting(self.db, SHARED_SECRETS_KEY, json.dumps(names) if names else None)
+            self._shared_secrets = names
+        return names
+
+    def shared_secrets_missing(self) -> list[str]:
+        """The shared secrets set neither in the secret store nor in this Catchment's environment."""
+        return [n for n in self.shared_secrets() if secret_value(n) is None and n not in os.environ]
+
     def pond_secrets(self, pond: str) -> dict[str, str]:
-        """The values of the secrets ``pond`` declares (``[pond] secrets``): each from the secret store, else this
-        Catchment's environment; a name set in neither is left out (``secrets_missing``). **Never log or persist
-        the result.**"""
+        """The values of the secrets ``pond`` declares (``[pond] secrets``) and the shared ones every Pond gets
+        (``shared_secrets``): each from the secret store, else this Catchment's environment; a name set in neither
+        is left out (``secrets_missing``). **Never log or persist the result.**"""
         meta = self.meta.get(pond) or {}
         out: dict[str, str] = {}
-        for name in meta.get("secrets") or ():
+        for name in dict.fromkeys([*(meta.get("secrets") or ()), *self.shared_secrets()]):
             value = secret_value(name)
             if value is None:
                 value = os.environ.get(name)
@@ -4969,6 +5299,7 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
             (self._run_version_id(pond, f), f, _iso(now), _iso(now)),
         )
         self.db.commit()
+        self.resources.clear_active(pond)
 
     def _persist_state(self) -> None:
         for name, ps in self.state.pond_states.items():
@@ -5098,6 +5429,33 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
                             ripple_edges.append([psrc.name, rip.name])
 
                 busy = any(r["status"] == "running" for r in ripples)
+                active_runs: list[dict] = []
+                if busy:
+                    end_iso = _iso(ps.end_f) if ps.end_f != NEVER else None
+                    if end_iso is not None:
+                        rrows = self.db.execute(
+                            "SELECT f, started_at FROM pond_run "
+                            "WHERE pond_version_id = ? AND status = 'running' AND f > ? "
+                            "ORDER BY started_at ASC, f ASC",
+                            (self.meta[key]["version_id"], end_iso),
+                        ).fetchall()
+                    else:
+                        rrows = self.db.execute(
+                            "SELECT f, started_at FROM pond_run "
+                            "WHERE pond_version_id = ? AND status = 'running' "
+                            "ORDER BY started_at ASC, f ASC",
+                            (self.meta[key]["version_id"],),
+                        ).fetchall()
+                    active_runs = [{"f": rf, "started_at": rsa} for rf, rsa in rrows if rsa]
+                    if not active_runs:
+                        rip_starts = [
+                            self.state.ripple_states[rid].started_at
+                            for rid, rip in self.state.ripples.items()
+                            if rip.pond_id == key and self.state.ripple_states[rid].started_at is not None
+                        ]
+                        if rip_starts:
+                            active_runs = [{"f": ts(ps.start_f) or "", "started_at": _iso(min(rip_starts))}]
+                run_started_at = active_runs[0]["started_at"] if active_runs else None
                 # Failure/kill/block take precedence over demand state so a stalled Pond reads truthfully.
                 if ps.is_failed:
                     st = "failed"
@@ -5182,6 +5540,8 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
                     "runs_completed": ps.runs_completed,
                     "demand_f": ts(min_demand(ps.demand)),
                     "start_f": ts(ps.start_f),
+                    "started_at": run_started_at,
+                    "active_runs": active_runs,
                     "end_f": ts(ps.end_f),
                     "changed_f": ts(ps.changed_f),  # content freshness: held across a pass (no-change run)
                     # The durable-mirror watermark (plans/persist.md): output persisted to the durable
@@ -5382,7 +5742,9 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
             order = "ASC" if after is not None else "DESC"
             rows = self.db.execute(
                 "SELECT pn.name, pv.major, pv.version, pr.pond_version_id, pr.f, pr.started_at, pr.finished_at, "
-                "pr.status, pr.error, pr.traceback, pr.superseded_by "
+                "pr.status, pr.error, pr.traceback, pr.superseded_by, "
+                "pr.peak_memory_bytes, pr.mean_memory_bytes, pr.min_memory_bytes, "
+                "pr.peak_cpu_percent, pr.mean_cpu_percent, pr.min_cpu_percent, pr.run_place "
                 "FROM pond_run pr "
                 "JOIN pond_version pv ON pv.id = pr.pond_version_id "
                 "JOIN pond_name pn ON pn.id = pv.pond_name_id "
@@ -5405,7 +5767,8 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
                                            "started_at": psa, "finished_at": pfa}
 
             runs = []
-            for pname, major, version, pv_id, f, started_at, finished_at, status, error, tb, superseded_by in rows:
+            for (pname, major, version, pv_id, f, started_at, finished_at, status, error, tb, superseded_by,
+                 pk_mem, mn_mem, lo_mem, pk_cpu, mn_cpu, lo_cpu, run_place) in rows:
                 key = pond_key(pname, major)
                 run = {
                     "pond": pname, "major": major, "id": key, "version": version, "f": f,
@@ -5416,6 +5779,13 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
                     # null = no mirror recorded for this run: no cloud, a remote direct-to-plane Duck,
                     # or the async mirror hasn't completed/coalesced past this f yet.
                     "persist": persists.get((self.meta.get(key, {}).get("pond_id"), f)),
+                    "peak_memory_bytes": pk_mem,
+                    "mean_memory_bytes": mn_mem,
+                    "min_memory_bytes": lo_mem,
+                    "peak_cpu_percent": pk_cpu,
+                    "mean_cpu_percent": mn_cpu,
+                    "min_cpu_percent": lo_cpu,
+                    "run_place": run_place,
                 }
                 if ripples:
                     rrows = self.db.execute(

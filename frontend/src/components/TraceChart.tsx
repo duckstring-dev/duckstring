@@ -18,6 +18,9 @@ import { THEME_AMBER, THEME_DEMAND, THEME_RUNNING } from '@/lib/store';
 // minus the run's freshness), then grows until the next one, so its peak is that age plus the interval. Its
 // dashed average is weighted by time. An App has no run duration (its Runs are instant passes), so it plots
 // interval and age only (`durations={false}`).
+const SANS = "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+const MONO = "ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace";
+
 const INTERVAL_COLOR = THEME_AMBER; // run cadence (≈ the bottleneck under a continuous Refresh)
 const DURATION_COLOR = THEME_RUNNING; // run duration, tied to the running state
 const AGE_COLOR = THEME_DEMAND; // data age, tied to demand and freshness
@@ -32,18 +35,21 @@ const clock = (msVal: number): string => {
 
 export function TraceChart({
   points, selectedKey = null, onSelect, durations = true, empty = 'No completed runs yet.',
+  width = 256, height = 100,
 }: {
   points: TracePointView[];
   selectedKey?: string | null;
   onSelect?: (key: string) => void;
   durations?: boolean;
   empty?: string;
+  width?: number;
+  height?: number;
 }) {
   const [hover, setHover] = useState<number | null>(null);
-  const W = 256;
-  const H = 100;
+  const W = width;
+  const H = height;
   const padL = 6;
-  const padR = 46;
+  const padR = width > 400 ? 56 : 46;
   const padT = 10;
   const padB = 14;
 
@@ -57,19 +63,19 @@ export function TraceChart({
   const peak = (i: number) => ages[i - 1] + interval(i); // the age just before completion i (i ≥ 1)
 
   const header = (
-    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#a1a1aa', marginBottom: 4 }}>
-      <span style={{ color: INTERVAL_COLOR }}>● interval</span>
-      {durations && <span style={{ color: DURATION_COLOR }}>● run dur</span>}
-      <span style={{ color: AGE_COLOR }}>● data age</span>
-      <span style={{ color: '#71717a' }}>(s)</span>
+    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#94a3b8', marginBottom: 6, fontFamily: SANS }}>
+      <span style={{ color: INTERVAL_COLOR, fontWeight: 500 }}>● interval</span>
+      {durations && <span style={{ color: DURATION_COLOR, fontWeight: 500 }}>● run dur</span>}
+      <span style={{ color: AGE_COLOR, fontWeight: 500 }}>● data age</span>
+      <span style={{ color: '#64748b', fontFamily: MONO, fontSize: 10.5 }}>(s)</span>
     </div>
   );
 
   if (points.length === 0) {
     return (
-      <div>
+      <div style={{ fontFamily: SANS }}>
         {header}
-        <div style={{ fontSize: 11, color: '#52525b', padding: '28px 0', textAlign: 'center' }}>{empty}</div>
+        <div style={{ fontSize: 11.5, color: '#64748b', padding: '28px 0', textAlign: 'center' }}>{empty}</div>
       </div>
     );
   }
@@ -157,13 +163,13 @@ export function TraceChart({
       {header}
       <svg width={W} height={H} style={{ display: 'block' }}>
         {decades.map((val) => (
-          <line key={val} x1={padL} y1={y(val)} x2={W - padR} y2={y(val)} stroke="#27272a" strokeWidth={0.5} strokeDasharray="1 3" />
+          <line key={val} x1={padL} y1={y(val)} x2={W - padR} y2={y(val)} stroke="rgba(203, 213, 225, 0.12)" strokeWidth={0.6} strokeDasharray="1 3" />
         ))}
-        <line x1={padL} y1={H - padB} x2={W - padR} y2={H - padB} stroke="#27272a" strokeWidth={1} />
+        <line x1={padL} y1={H - padB} x2={W - padR} y2={H - padB} stroke="rgba(203, 213, 225, 0.16)" strokeWidth={1} />
         {means.map(({ m, color, ly }) => (
           <Fragment key={color}>
             <line x1={padL} y1={y(m)} x2={W - padR} y2={y(m)} stroke={color} strokeWidth={1} strokeDasharray="4 3" />
-            <text x={W - padR + 4} y={ly} fontSize={10} fill={color} fontWeight={700}>{m.toFixed(1)}s</text>
+            <text x={W - padR + 4} y={ly} fontSize={10} fill={color} fontWeight={600} style={{ fontFamily: MONO }}>{m.toFixed(1)}s</text>
           </Fragment>
         ))}
         {ageLine}
@@ -186,25 +192,25 @@ export function TraceChart({
         ))}
       </svg>
       {/* Static readout beneath the plot (never clipped) — same info whichever marker is hovered. */}
-      <div style={{ marginTop: 6, minHeight: 47, fontSize: 10.5, lineHeight: 1.5, fontFamily: 'inherit' }}>
+      <div style={{ marginTop: 6, minHeight: 47, fontSize: 11, lineHeight: 1.55, fontFamily: SANS }}>
         {hover != null && points[hover] ? (
           <>
-            <div style={{ color: '#a1a1aa' }}>
+            <div style={{ color: '#94a3b8', fontFamily: MONO, fontSize: 10.5 }}>
               {hover >= 1 ? `${clock(times[hover - 1])} → ${clock(times[hover])}` : clock(times[hover])}
             </div>
             {(hover >= 1 || durations) && (
-              <div>
+              <div style={{ fontFamily: MONO, fontSize: 10.5 }}>
                 {hover >= 1 && <span style={{ color: INTERVAL_COLOR }}>interval {interval(hover).toFixed(2)}s</span>}
-                {hover >= 1 && durations && <span style={{ color: '#52525b' }}> · </span>}
+                {hover >= 1 && durations && <span style={{ color: '#64748b' }}> · </span>}
                 {durations && <span style={{ color: DURATION_COLOR }}>run {durs[hover].toFixed(2)}s</span>}
               </div>
             )}
-            <div style={{ color: AGE_COLOR }}>
+            <div style={{ color: AGE_COLOR, fontFamily: MONO, fontSize: 10.5 }}>
               age {ages[hover].toFixed(2)}s{hover >= 1 ? `, peak ${peak(hover).toFixed(2)}s` : ''}
             </div>
           </>
         ) : (
-          <div style={{ color: '#3f3f46' }}>Hover a point for its timing.</div>
+          <div style={{ color: '#64748b' }}>Hover a point for its timing.</div>
         )}
       </div>
     </div>

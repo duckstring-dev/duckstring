@@ -14,6 +14,7 @@ from .pool import router as pool_router
 from .puddles import router as puddles_router
 from .secrets import router as secrets_router
 from .serving import router as serving_router
+from .session import router as session_router
 from .share import router as share_router
 from .tap import router as tap_router
 from .view import router as view_router
@@ -36,5 +37,6 @@ router.include_router(tap_router)
 router.include_router(app_router)
 router.include_router(puddles_router)
 router.include_router(share_router)
+router.include_router(session_router)
 
 __all__ = ["router"]

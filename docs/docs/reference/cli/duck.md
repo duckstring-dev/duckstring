@@ -35,6 +35,8 @@ Sets an override for a Pond. Only the options given change. Overrides persist ac
 | `--engine` | The Flock engine: `motherduck`, `motherduck/<profile>`, `starrocks`, `databricks`, `bigquery` or `athena`. |
 | `--oom` | `fail_up` or `fail`. |
 | `--accept` | Known differences a SQL engine may have, comma-separated (`float_order`, `half_rounding`), or `none`. See [`[flock]`](../pond_toml.md#flock). |
+| `--memory` | The memory a Run of the Pond needs at its peak, DuckDB and Python together, such as `2GB`. Overrides `[pond] memory` and `@ripple(memory=...)`. On the Catchment's own machine it decides the Pond's share of the [memory slots](../environment.md#ducks). |
+| `--clear-memory` | Remove only the memory override, reverting to what the Pond declares. |
 | `--clear` | Remove the Pond's override, reverting to `pond.toml` and the Catchment defaults. |
 
 ## `pool`

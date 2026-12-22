@@ -66,10 +66,15 @@ A connection test (`/spouts/test`, `/alerts/{name}/test`) that fails returns `20
 | Method | Path | Level | Description |
 |---|---|---|---|
 | GET | `/api/health` | none | Liveness check. |
+| POST | `/api/session` | the key given | The web UI's sign-in. Body: `key`. Sets httponly cookies for the API and for Apps, and answers the key's `access_level`. The API accepts the cookie only with the header `x-duckstring-ui: 1`, which this route needs too. |
+| DELETE | `/api/session` | none | The web UI's sign-out: clears both cookies. Needs `x-duckstring-ui: 1`. |
 | GET | `/api/catchment/identity` | read | The Catchment's name and id. |
 | GET | `/api/catchment/settings` | read | Data root, share store and cloud status. |
 | PUT | `/api/catchment/settings` | full | Set the data root. |
+| GET | `/api/catchment/resources` | read | Memory budget, run slots, current and recent use, and daily, monthly and yearly totals. |
+| PUT | `/api/catchment/resources` | full | Set or reset the run slots and the memory budget. |
 | PUT | `/api/catchment/share-store` | full | Set where Shares live by default. Body: `share_store` (empty removes it). |
+| PUT | `/api/catchment/shared-secrets` | full | Name the secrets every Pond and App gets without declaring them. Body: `shared_secrets`, a list of names (empty removes them). |
 | GET | `/api/catchment/duck-pools` | read | Built-in and defined pools. |
 | POST | `/api/catchment/duck-pools` | full | Create or update a pool. |
 | DELETE | `/api/catchment/duck-pools/{name}` | full | Remove a pool. |
@@ -112,7 +117,7 @@ A connection test (`/spouts/test`, `/alerts/{name}/test`) that fails returns `20
 
 | Method | Path | Level | Description |
 |---|---|---|---|
-| GET | `/api/status` | read | Every Pond's state, freshness, recurring Refreshes and failures, the edges between Ponds, and the caller's access level. |
+| GET | `/api/status` | read | Every Pond's state, freshness, recurring Refreshes and failures, the edges between Ponds, the caller's access level, and the Duckstring version the Catchment runs (`duckstring_version`). |
 | GET | `/api/runs` | read | Run history, newest first. Parameters: `pond`, `lineage` (include upstream Ponds), `ripples` (include Ripple Runs), `limit` (up to 1000). |
 | GET | `/api/view` | read | The Pond graph, including Ponds in upstream Catchments reached through ducts. |
 | GET | `/api/lineage` | read | Observed table lineage. Parameters: `pond`, `major`, `table`, `columns`. |
@@ -155,7 +160,8 @@ A connection test (`/spouts/test`, `/alerts/{name}/test`) that fails returns `20
 | GET | `/api/ponds/{name}/budget` | read | Retry budgets. |
 | POST | `/api/ponds/{name}/budget` | full | Set retry budgets. |
 | GET | `/api/ponds/{name}/duck` | read | Effective compute settings. |
-| POST | `/api/ponds/{name}/duck` | full | Set or clear the compute override. |
+| POST | `/api/ponds/{name}/duck` | full | Set or clear the compute override, including its memory. Only the fields sent change; a field sent as null clears that one. |
+| GET | `/api/ponds/{name}/resources` | read | The Pond's memory, its last three Runs' memory and CPU, and its daily, monthly and yearly totals. |
 
 ### Data
 
