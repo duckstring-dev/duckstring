@@ -595,7 +595,8 @@ An App's own data, held by the Catchment (built 2026-11-24, branch `records-medi
 true` / `media = true` (`app_config`; `migrate` = a command, only with one of them).
 - **Records** = PostgreSQL only (SQLite stays inside an App's private `state` dir). `Records` (on `driver.records`):
   setting `records` = `managed` (default) | a `postgres://` URI (`${secret:}`/`${env:}`, needs CREATEROLE/CREATEDB);
-  `records_memory` (512 MB), `records_listen` (127.0.0.1), `records_port` (chosen once). Fixed once `app_data` has a
+  `records_memory` (`default_memory`: 128 MB under 3 GB of machine memory, 256 MB under 6 GB, else 512 MB; 2026-12-23:
+  512 MB was half a 2 GB machine's budget and overflowed a 1 GB one's Apps' share), `records_listen` (127.0.0.1), `records_port` (chosen once). Fixed once `app_data` has a
   Records line (`configure` refuses; a move is the way, see Moves). Managed = `ManagedPostgres` in `{root}/records/pg`:
   `initdb` (scram, admin `duckstring`, built-in C.UTF-8 on 17+, `--no-locale` before), `postgres` run directly as a
   child (own session; Unix sockets off: a long root overflows the 103-byte path), adopted from `postmaster.pid` after a

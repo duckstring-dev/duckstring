@@ -260,3 +260,27 @@ def test_a_small_managed_postgresql_keeps_its_queries_within_its_memory():
         assert s["shared_buffers"] + 2 * max_connections_for(memory) * s["work_mem"] <= memory
     assert 0.9 * 2**20 < memory_settings(128 * 2**20)["work_mem"] <= 2**20
     assert memory_settings(512 * 2**20)["work_mem"] > 3 * 2**20  # about the 4 MB it was
+
+
+def test_a_small_machine_sets_less_aside_for_its_postgresql(tmp_path, monkeypatch):
+    """A managed PostgreSQL's default memory follows the machine: 512 MB overflowed the Apps' half of a 1 GB
+    Catchment's budget, so an App with Records refused to start. A setting still wins."""
+    from duckstring.catchment import driver
+    from duckstring.catchment.records import default_memory
+
+    MB = 2**20
+    # What machines sold as 1, 2, 4, 8 and 16 GB report.
+    assert [default_memory(gb * 0.96 * 2**30) // MB for gb in (1, 2, 4, 8, 16)] == [128, 128, 256, 512, 512]
+    for gb in (1, 2, 4, 8):  # it fits the Apps' share of the budget, with room left for an App
+        physical = int(gb * 0.96 * 2**30)
+        monkeypatch.setattr(driver, "_physical_memory", lambda physical=physical: physical)
+        monkeypatch.delenv("DUCKSTRING_MEMORY_BUDGET", raising=False)
+        assert default_memory() <= driver._memory_budget() * driver._APP_SHARE * 0.55
+
+    db = connect(tmp_path / "duck.db")
+    migrate(db)
+    records = Records(tmp_path, db)
+    monkeypatch.setattr(driver, "_physical_memory", lambda: 10**9)
+    assert records.memory == 128 * MB
+    records.configure(memory=512 * MB)
+    assert records.memory == 512 * MB

@@ -133,7 +133,7 @@ Shows where Records live and, for the Catchment's own PostgreSQL, whether it's r
 | Option | Description |
 |---|---|
 | `--use` | `managed`, a PostgreSQL the Catchment runs (the default, started the first time an App needs it; install it with [`duckstring install postgres`](install.md)), or a `postgres://` URI whose user has `CREATEROLE` and `CREATEDB`. Credentials as `${secret:NAME}` or `${env:NAME}`. |
-| `--memory` | The managed PostgreSQL's memory, such as `1GB`, set aside from the memory Pond Runs share. Default 512 MB. |
+| `--memory` | The managed PostgreSQL's memory, such as `1GB`, set aside from the memory Pond Runs share. Default 128 MB on a machine of up to about 2 GB, 256 MB on about 4 GB, 512 MB from 8 GB. |
 | `--listen` | The managed PostgreSQL's listen address. Default `127.0.0.1`. Connections from beyond the Catchment's machine must use TLS. |
 | `--host` | The address other machines reach it at, used in their connection URLs and the self-signed certificate. For an external PostgreSQL, the address other machines use when it differs from the Catchment's own (a private address for the Catchment, a public one for App instances elsewhere). |
 | `--tls-cert`, `--tls-key` | A certificate and key to serve TLS with, as paths on the Catchment's machine. Without them, a self-signed certificate is made, whose SHA-256 fingerprint the command shows. |

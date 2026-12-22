@@ -8,6 +8,10 @@ Notable changes per release. Versions before 0.5.0 are recorded in the git histo
   deploy uploaded, for the version its line runs or any other still on the Catchment. `--all` pulls every Pond.
   Served by `GET /api/ponds/{name}/source` (full key). Before, the only way to get a Pond's code back was
   `catchment download`, which brings the whole Catchment, data included.
+- **Records on a small Catchment**: the Catchment's own PostgreSQL sets aside memory by the machine's size: 128 MB up
+  to about 2 GB and 256 MB on about 4 GB (512 MB from 8 GB, as before). On a 2 GB machine 512 MB was half the memory
+  budget and left Apps almost nothing, and on 1 GB it didn't fit, so an App with Records refused to start.
+  `catchment records --memory` still sets it.
 
 ## 0.11.0 — 2026-12-22
 
