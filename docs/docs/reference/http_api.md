@@ -111,6 +111,7 @@ A connection test (`/spouts/test`, `/alerts/{name}/test`) that fails returns `20
 |---|---|---|---|
 | POST | `/api/deploy` | full | Deploy a Pond (a packaged upload or a git reference). Redeploying the version a line runs is a 409 unless `force` is set or the Pond is an App. A Puddle of the line is a 409 unless `replace_puddle` is set. |
 | GET | `/api/ponds/{name}/versions/{version}` | read | Whether a version is deployed. |
+| GET | `/api/ponds/{name}/source` | full | A deployed version's code as a zip, as its deploy uploaded it. Query: `major`, `version` (any version still on the Catchment; default the one the line runs). 404 for a Draw, Spout, Puddle or copy. |
 | DELETE | `/api/ponds/{name}` | full | Remove a major line. |
 
 ### Status and history

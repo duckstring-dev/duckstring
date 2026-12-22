@@ -32,6 +32,7 @@ from .control import (
 from .deploy import deploy, promote
 from .deploy import remove as remove_pond
 from .install import install
+from .pull import pull as pull_pond
 from .runs import runs
 from .status import status
 
@@ -76,6 +77,7 @@ catchment_cmd.app.add_typer(share_cmd.app, name="share")
 
 pond_cmd.app.command("deploy")(deploy)
 pond_cmd.app.command("remove")(remove_pond)
+pond_cmd.app.command("pull")(pull_pond)
 pond_cmd.app.command("promote")(promote)
 pond_cmd.app.add_typer(puddle_cmd.app, name="puddle")
 

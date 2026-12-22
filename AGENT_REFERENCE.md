@@ -190,6 +190,8 @@ src/duckstring/
     control.py             #   wake/force/rebuild/repair/reset/wipe/sleep/kill/clear on any number of Ponds (control.select:
                            #   name or name@major, --all/--tree/--between/--downstream), plus reset-contract/failure-budget
     pond.py, deploy.py     #   pond init/demo/hydrate/run/deploy/remove/promote, and pond puddle … (cli/puddle.py)
+    pull.py                #   pond pull [POND|--all]: a deployed version's code back (GET /api/ponds/{name}/source,
+                           #   full; the version dir filtered by .pondignore again), no data
     duck.py                #   duck show/set {pond} [--duck catchment|pool|dedicated] [--flock off|upgrade|always] [--engine] [--oom]
                            #   [--instance-type] [--auto-stop] [--clear], and duck pool ls|add|rm. Sizing is by instance type.
     puddle.py              #   pond puddle ls/show/query (inspect ./puddles via in-memory DuckDB views)

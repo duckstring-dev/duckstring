@@ -2,6 +2,13 @@
 
 Notable changes per release. Versions before 0.5.0 are recorded in the git history and the `v*` tags.
 
+## Unreleased
+
+- **`duckstring pond pull`**: downloads a deployed Pond's code as a project to work on, without its data: what its
+  deploy uploaded, for the version its line runs or any other still on the Catchment. `--all` pulls every Pond.
+  Served by `GET /api/ponds/{name}/source` (full key). Before, the only way to get a Pond's code back was
+  `catchment download`, which brings the whole Catchment, data included.
+
 ## 0.11.0 — 2026-12-22
 
 A redesigned web UI, tracking of what Runs use, and memory that fits many small Ponds. Needs `duckstring-trickle`
