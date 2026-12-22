@@ -43,7 +43,7 @@ The official image has Duckstring and runs `python -m` with its arguments, so a 
 
 ```bash
 docker run -d --restart unless-stopped --network host -e DUCKSTRING_EDGE_TOKEN \
-    ghcr.io/duckstring-dev/duckstring:0.10.0-gcp \
+    ghcr.io/duckstring-dev/duckstring:0.11.0-gcp \
     duckstring.edge.boot 'gs://acme-edge/apps' sales_dashboard@1 \
     --catchment https://catchment.example.com --edge apps --follow --port 8501
 ```

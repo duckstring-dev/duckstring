@@ -240,9 +240,11 @@ function AppPanel({ pond, canDemand, canControl, onOptions, mobile }: {
               </>
             )}
           </div>
-          <div>
-            data fresh <span style={{ color: '#a1a1aa' }}>{formatAge(view?.endF ?? 0, now)}</span> old
-          </div>
+          {!!view?.endF && (
+            <div>
+              data fresh <span style={{ color: '#a1a1aa' }}>{formatAge(view.endF, now)}</span> old
+            </div>
+          )}
         </div>
         {app && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

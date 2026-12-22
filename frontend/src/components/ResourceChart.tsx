@@ -365,7 +365,9 @@ export function ResourceChart({
 
   const [localPondMode, setLocalPondMode] = useState<PondViewMode>(isApp ? 'trace' : 'runs');
   const [localCatchmentMode, setLocalCatchmentMode] = useState<CatchmentViewMode>('recent');
-  const pondMode = controlledPondMode ?? localPondMode;
+  const wantedMode = controlledPondMode ?? localPondMode;
+  // An App has no per-Run figures (its Runs are passes): its sessions instead.
+  const pondMode = isApp && wantedMode === 'runs' ? 'trace' : wantedMode;
   const setPondMode = (m: PondViewMode) => { setLocalPondMode(m); onPondModeChange?.(m); };
   const catchmentMode = controlledCatchmentMode ?? localCatchmentMode;
   const setCatchmentMode = (m: CatchmentViewMode) => { setLocalCatchmentMode(m); onCatchmentModeChange?.(m); };

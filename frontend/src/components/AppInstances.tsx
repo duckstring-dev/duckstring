@@ -14,7 +14,7 @@ const LOG_POLL_MS = 1000;
 const LIST_POLL_MS = 2000;
 const MAX_LOG_CHARS = 1_000_000; // keep the tail of a long-followed log, not all of it
 
-const mono: React.CSSProperties = { fontFamily: 'ui-monospace, SFMono-Regular, monospace' };
+const mono: React.CSSProperties = { fontFamily: "ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" };
 
 function Bar({ title, detail, children }: { title: string; detail?: string; children?: React.ReactNode }) {
   return (

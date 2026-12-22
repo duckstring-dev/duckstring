@@ -18,7 +18,7 @@ duckstring spout add reports --to file:///srv/exports/reports
 Each table is written to `{directory}/{table}.parquet` and replaced whenever `reports` publishes. Deliver one table rather than all of them with `--table monthly_summary`.
 
 <figure class="ds-figure">
-  <img src="/img/docs/spout-canvas.webp" alt="The reports Pond on the canvas with a dashed Spout node, exports, after it" width="421" height="182" />
+  <img src="/img/docs/spout-canvas.webp" alt="The reports Pond on the canvas with a dashed Spout node, exports, after it" width="398" height="138" />
   <figcaption>A Spout is drawn as a dashed node after its Pond.</figcaption>
 </figure>
 
@@ -209,7 +209,7 @@ Duckstring doesn't remove delivered files. Once you've applied a delivery you ca
 The UI's Spout form, in a Pond's **Options**, has a **Test** button, which checks the destination can be reached and the credentials work without writing any data:
 
 <figure class="ds-figure">
-  <img src="/img/docs/spout-add.webp" alt="The add-Spout form in a Pond's Options: scheme, bucket and prefix, credentials by name, table and mode, with Test and Add" width="492" height="706" />
+  <img src="/img/docs/spout-add.webp" alt="The add-Spout form in a Pond's Options: scheme, bucket and prefix, credentials by name, table and mode, with Test and Add" width="458" height="304" />
   <figcaption>Credentials are entered as the names of environment variables or secrets, never as values.</figcaption>
 </figure>
 
@@ -260,6 +260,6 @@ duckstring spout resync reports monthly_summary    # deliver everything again in
 Use `resync` after the destination was changed by hand or restored from a backup.
 
 <figure class="ds-figure">
-  <img src="/img/docs/spout-panel.webp" alt="A selected Spout in the web UI: its destination, table, mode and last delivery, control buttons and windows" width="320" height="490" />
+  <img src="/img/docs/spout-panel.webp" alt="A selected Spout in the web UI: its destination, table, mode and last delivery, control buttons and windows" width="320" height="398" />
   <figcaption>Selecting a Spout in the web UI shows its last delivery, the same controls and its windows.</figcaption>
 </figure>

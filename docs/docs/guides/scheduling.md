@@ -59,7 +59,7 @@ Periods combine units, such as `30m`, `12h` or `1h30m`.
 In the web UI, **Recurring Refresh** opens the same choices:
 
 <figure class="ds-figure">
-  <img src="/img/docs/refresh-every.webp" alt="The Recurring Refresh form with Every set to 1 day" width="320" height="330" />
+  <img src="/img/docs/refresh-every.webp" alt="The Recurring Refresh form with Every set to 1 day" width="320" height="266" />
   <figcaption>A Refresh every day. The name is filled in for you.</figcaption>
 </figure>
 
@@ -75,7 +75,7 @@ duckstring refresh add reports --every 1d --start 06:00 --on MON,TUE,WED,THU,FRI
 A scheduled Refresh asks at each time on its grid, here 06:00 every day (or every weekday), whatever else has refreshed the Pond. `--start` takes `HH:MM` in UTC or an ISO 8601 time, `--on` limits it to some weekdays, and `--until` ends it. If the Catchment is down at 06:00, it asks once when it comes back.
 
 <figure class="ds-figure">
-  <img src="/img/docs/refresh-scheduled.webp" alt="The Recurring Refresh form's options, with Start 06:00 and Monday to Friday selected" width="320" height="420" />
+  <img src="/img/docs/refresh-scheduled.webp" alt="The Recurring Refresh form's options, with Start 06:00 and Monday to Friday selected" width="320" height="386" />
   <figcaption>In the web UI, the form's options set the start time and the weekdays.</figcaption>
 </figure>
 
@@ -94,12 +94,12 @@ Duckstring paces the requests to the slowest step, so each Pond runs only as oft
 In the web UI it's the first choice under **Recurring Refresh**. The canvas then lists the Refresh at the foot of the Pond's box:
 
 <figure class="ds-figure">
-  <img src="/img/docs/refresh-continuous.webp" alt="The Continuous button under Recurring Refresh, outlined" width="320" height="260" />
+  <img src="/img/docs/refresh-continuous.webp" alt="The Continuous button under Recurring Refresh, outlined" width="320" height="266" />
   <figcaption>Continuous, under Recurring Refresh.</figcaption>
 </figure>
 
 <figure class="ds-figure">
-  <img src="/img/docs/refresh-strip.webp" alt="The reports Pond on the canvas, with Continuous listed at the foot of its box" width="243" height="208" />
+  <img src="/img/docs/refresh-strip.webp" alt="The reports Pond on the canvas, with Continuous and the Tap dashboard listed at the foot of its box" width="340" height="206" />
   <figcaption>A Pond's recurring Refreshes and Taps are listed at the foot of its box.</figcaption>
 </figure>
 
@@ -114,7 +114,7 @@ duckstring refresh tap add reports --name dashboard --fresh-within 1h
 ```
 
 <figure class="ds-figure">
-  <img src="/img/docs/tap-list.webp" alt="The Refresh section with the Taps button and the Tap dashboard outlined" width="320" height="330" />
+  <img src="/img/docs/tap-list.webp" alt="The Refresh section with the Taps button and the Tap dashboard outlined" width="320" height="348" />
   <figcaption>In the web UI, a Pond's Taps are listed below its Refreshes.</figcaption>
 </figure>
 
@@ -130,7 +130,7 @@ duckstring window add transactions --name nightly --every 1d --start 02:00 --dur
 The Inlet then runs at most once per window, and not at all between windows. Its data is treated as fresh until the window closes, so downstream demand doesn't ask for more until the next one.
 
 <figure class="ds-figure">
-  <img src="/img/docs/window-add.webp" alt="The Add Window form for transactions, with Start 02:00 and Duration 1 hour outlined" width="320" height="470" />
+  <img src="/img/docs/window-add.webp" alt="The Add Window form for transactions, with Start 02:00 and Duration 1 hour outlined" width="320" height="384" />
   <figcaption>The same window in the web UI: select the Inlet, then Add Window.</figcaption>
 </figure>
 

@@ -193,7 +193,7 @@ function ModularTransformations(): ReactNode {
         consumers.
       </p>
 
-      <DemoSlot src="/img/docs/upgrade-pin" aspectRatio="2000/1118" poster="/img/docs/upgrade-pin.poster.webp" />
+      <DemoSlot src="/img/docs/upgrade-pin" aspectRatio="2000/672" poster="/img/docs/upgrade-pin.poster.webp" />
 
       <p className={styles.proseMuted}>
         Deploy breaking changes as a new major-version Pond and let each downstream Pond or App move across on its own
@@ -212,7 +212,7 @@ function PullOrchestration(): ReactNode {
         a pipeline paces work both upstream and downstream of a bottleneck, and ensures only consumed paths stay fresh.
       </p>
 
-      <DemoSlot src="/img/docs/ripple" aspectRatio="2000/754" poster="/img/docs/ripple.poster.webp" />
+      <DemoSlot src="/img/docs/ripple" aspectRatio="2000/494" poster="/img/docs/ripple.poster.webp" />
 
       <p className={styles.proseMuted}>
         No run-time prediction is required. Each step reacts locally to downstream demand. See{' '}
@@ -250,7 +250,7 @@ function Catalog(): ReactNode {
         with tables, lineage, run history, and schema contracts tracked alongside the code that produces them.
       </p>
 
-      <DemoSlot src="/img/docs/catalog" aspectRatio="16/9" poster="/img/docs/catalog.poster.png" />
+      <DemoSlot src="/img/docs/catalog" aspectRatio="16/9" poster="/img/docs/catalog.poster.webp" />
 
       <p className={styles.proseMuted}>
         Query published tables from the CLI, Python, or any Postgres client. See{' '}
@@ -274,7 +274,7 @@ function DataApps(): ReactNode {
         that upstream or downstream Ponds can read directly.
       </p>
 
-      <DemoSlot src="/img/docs/apps" aspectRatio="16/9" poster="/img/docs/apps.poster.png" />
+      <DemoSlot src="/img/docs/apps" aspectRatio="16/9" poster="/img/docs/apps.poster.webp" />
 
       <p className={styles.proseMuted}>
         See <Link to="/guides/building_apps">Building Apps</Link> and{' '}

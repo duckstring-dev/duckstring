@@ -119,7 +119,7 @@ table = client.do_get(flight.Ticket(b"SELECT * FROM reports_v1.monthly_summary")
 Select a Pond in the UI to browse its tables, page through rows and run SQL against them. Objects, such as models and files, are listed there too, and can be downloaded with `duckstring get`.
 
 <figure class="ds-figure">
-  <video autoplay loop muted playsinline poster="/img/docs/catalog.poster.png" aria-label="Selecting reports in the Catchment UI, opening the data viewer on monthly_summary, and running a SQL aggregation">
+  <video autoplay loop muted playsinline poster="/img/docs/catalog.poster.webp" aria-label="Selecting reports in the Catchment UI, opening the data viewer on monthly_summary, and running a SQL aggregation">
     <source src="/img/docs/catalog.webm" type="video/webm" />
     <source src="/img/docs/catalog.mp4" type="video/mp4" />
   </video>

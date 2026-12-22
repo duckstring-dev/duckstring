@@ -35,14 +35,14 @@ The web UI, at the Catchment's address, shows the same on the pipeline graph. Se
 A run fails when a Ripple raises an exception and has no retries left, when its Duck crashes or stops responding for a minute, or when its output breaks the major version's schema contract. Nothing from a failed run is published. Downstream Ponds keep reading the last good output and are shown as blocked, rather than failed, so the failure only appears once, at its cause.
 
 <figure class="ds-figure">
-  <img src="/img/docs/failure-canvas.webp" alt="The demo pipeline with sales failed in red and reports blocked downstream" width="1022" height="380" />
+  <img src="/img/docs/failure-canvas.webp" alt="The demo pipeline with sales failed in red and reports blocked downstream" width="1032" height="250" />
   <figcaption><code>sales</code> has failed, and <code>reports</code>, downstream of it, is blocked.</figcaption>
 </figure>
 
 Selecting the failed run in the run history shows which Ripple failed and the error:
 
 <figure class="ds-figure">
-  <img src="/img/docs/failure-run-detail.webp" alt="Run detail for the failed sales run: price_tiers and daily_sales succeeded, join_lines failed with a Binder Error" width="560" height="340" />
+  <img src="/img/docs/failure-run-detail.webp" alt="Run detail for the failed sales run: price_tiers and daily_sales succeeded, and both attempts at join_lines failed with a Binder Error" width="560" height="510" />
   <figcaption>A failed run in the web UI. Users with full access also see the traceback below the error.</figcaption>
 </figure>
 
@@ -72,7 +72,7 @@ duckstring control failure-budget sales --immediate 2 --on-change 3
 In the web UI, the budgets are in the Pond's **Options**:
 
 <figure class="ds-figure">
-  <img src="/img/docs/pond-options-failures.webp" alt="The Pond Options dialog with the retry budgets section outlined" width="492" height="518" />
+  <img src="/img/docs/pond-options-failures.webp" alt="The Pond Options dialog with the retry budgets section outlined" width="460" height="596" />
   <figcaption>Retry budgets in a Pond's Options.</figcaption>
 </figure>
 
@@ -90,7 +90,7 @@ duckstring control force sales
 ```
 
 <figure class="ds-figure">
-  <video autoplay loop muted playsinline poster="/img/docs/failure-recovery.poster.png" aria-label="In the web UI, sales fails, reports is blocked downstream, and deploying a fixed sales version clears the failure and unblocks reports">
+  <video autoplay loop muted playsinline poster="/img/docs/failure-recovery.poster.webp" aria-label="In the web UI, sales fails, reports is blocked downstream, and deploying a fixed sales version clears the failure and unblocks reports">
     <source src="/img/docs/failure-recovery.webm" type="video/webm" />
     <source src="/img/docs/failure-recovery.mp4" type="video/mp4" />
   </video>
@@ -157,7 +157,7 @@ By default each problem is sent once. `--renotify 6h` repeats it every six hours
 You can also add alert channels for a Pond from its **Options** in the web UI:
 
 <figure class="ds-figure">
-  <img src="/img/docs/alert-add.webp" alt="The Alerts section of a Pond's Options, adding a channel to a Slack webhook held in a secret" width="492" height="690" />
+  <img src="/img/docs/alert-add.webp" alt="The Alerts section of a Pond's Options, adding a channel to a Slack webhook held in a secret" width="458" height="270" />
   <figcaption>Adding an alert channel for <code>reports</code>, with the event kinds to send.</figcaption>
 </figure>
 
