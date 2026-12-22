@@ -19,7 +19,7 @@ duckstring --install-completion   # enable shell completion
 | [`runs`](data.md#runs) | Recent Pond Runs and their Ripple Runs, with errors. |
 | [`query`](data.md#query) | Read-only SQL across the catalog, or a table's first rows. |
 | [`get`](data.md#get) | Download a table's files or an Object. |
-| [`refresh`](refresh.md) | Refresh a Pond now, every N, at set times, continuously, or when it's queried (Taps). |
+| [`refresh`](refresh.md) | Refresh a Pond now, at intervals, at set times, continuously, or when it's queried (Taps). |
 | [`window`](window.md) | When an Inlet can produce new data. |
 | [`control`](control.md) | Wake, force, rebuild, repair, sleep, kill, clear, reset, wipe and retry budgets, for one Pond or many. |
 | [`data`](data.md#data) | List, expose and delete tables and Objects, and their lineage. |

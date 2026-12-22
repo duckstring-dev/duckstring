@@ -201,7 +201,7 @@ The fingerprint is a hash, so two different tables could in principle match. To 
 
 Data in Databricks usually reaches a Pond one of two ways: a Databricks job writes files to a Volume, or the Pond reads a Unity Catalog table directly. `duckstring.databricks` reads both, and tells the Ripple whether the data changed since its previous run and which rows were added, so an Inlet can skip a run or append only what's new. [Databricks Inputs](../reference/python/databricks.md) has the full reference.
 
-The Ripple signs in to the workspace in `DATABRICKS_HOST` with `DATABRICKS_TOKEN`, or `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET`, from its environment, or on Azure Databricks with the Duck's Microsoft Entra identity. A Databricks App sets the host and its own service principal's credentials, so a Catchment hosted in one needs nothing more.
+The Ripple signs in to the workspace named in `DATABRICKS_HOST` using credentials from its environment: either `DATABRICKS_TOKEN`, `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET`, or (on Azure Databricks) the Duck's Microsoft Entra identity. A Databricks App sets the host and its own service principal's credentials, so a Catchment hosted in one needs nothing more.
 
 ### Files a job writes to a Volume
 

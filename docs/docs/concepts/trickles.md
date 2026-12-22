@@ -7,6 +7,14 @@ description: Incremental Ripples.
 
 A Ripple normally rewrites its tables in full on every run, and every Ripple downstream reads them in full. When a large table changes by a few rows between runs, most of that work is repeated for nothing. A **Trickle** is a table that keeps a record of its changes, so that downstream Ripples can process only what changed since they last ran.
 
+<figure class="ds-figure">
+  <video autoplay loop muted playsinline poster="/img/docs/trickle.poster.png" aria-label="The Trickle pipeline in the Playground: run 2 brings 30 new orders and 3 price changes, and priced and revenue touch only the matching rows">
+    <source src="/img/docs/trickle.webm" type="video/webm" />
+    <source src="/img/docs/trickle.mp4" type="video/mp4" />
+  </video>
+  <figcaption>After the first run builds the full tables, each subsequent run carries only the changes (<code>Δ</code>) downstream and touches only the matching rows.</figcaption>
+</figure>
+
 The Playground works through the ideas on this page with a small pipeline you can run in the browser: https://playground.duckstring.com/trickle
 
 ## Structure
@@ -121,6 +129,14 @@ The last term matters when both tables change at the same key. Suppose an order 
 
 Each deletion, joined with the other table's previous state, removes the joined row, so together they remove it twice, and the last term adds one back. This is the same arithmetic as $(1 - 1) \times (1 - 1) - 1 \times 1 = -1$: the new output has no such row, and the previous one had one. Duckstring evaluates the same change against the tables as they are after the run, $A' = A + \Delta A$ and $B' = B + \Delta B$, as $\Delta A \bowtie B' + A' \bowtie \Delta B - \Delta A \bowtie \Delta B$, so it never has to rebuild an earlier version of a table. There the arithmetic is $0 + 0 - (+1)$: neither deleted row is left in a table to pair with, and the overlap of the two changes is subtracted.
 
+<figure class="ds-figure">
+  <video autoplay loop muted playsinline poster="/img/docs/trickle-dbsp.poster.png" aria-label="Step-by-step animation of the DBSP join grid: splitting A prime join B prime into four quadrants, skipping stored A join B, evaluating two strips minus their overlap, and handling deletions on both sides">
+    <source src="/img/docs/trickle-dbsp.webm" type="video/webm" />
+    <source src="/img/docs/trickle-dbsp.mp4" type="video/mp4" />
+  </video>
+  <figcaption>How the join splits into four regions: the stored <code>A ⋈ B</code> region is skipped, the two change strips are evaluated against current state, and their overlap is subtracted once.</figcaption>
+</figure>
+
 ### Changed Key Set
 
 Each remaining term joins a set of changes to a table, and a row of the table can only take part if its key appears in those changes. So $A \bowtie \Delta B$ only involves the rows of $A$ whose keys appear in $\Delta B$: when `priced` joins order lines to the catalog and 100 products change price, only the order lines for those 100 products take part.
@@ -133,7 +149,7 @@ A source can also be an ordinary table, which keeps no record of its changes. Wh
 
 ## Builder
 
-Writing these rules by hand is error-prone, so Duckstring provides a query builder, `pond.trickle(...)`, that applies them for you. This is the whole of the `priced` Ripple:
+Writing these rules by hand is error-prone; the `pond.trickle(...)` query builder shown above applies them for you. This is the whole of the `priced` Ripple:
 
 ```python
 (

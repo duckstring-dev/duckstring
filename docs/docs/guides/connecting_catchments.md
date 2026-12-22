@@ -129,7 +129,7 @@ Every Catchment drawing through a replica can write to it, so share a `--via` st
 
 ### Edge Shares
 
-A Share can also be offered on an [Edge](../reference/cli/edge.md), with `--edge cdn`, which makes it an **Edge Share**. After every Run, `ingest` copies the Share to the Edge's storage as well as to its store, under `shares/open`, laid out the same way. Consumers anywhere can draw it from there, with credentials that can only read:
+A Share can also be offered on an [Edge](../reference/cli/edge.md), with `--edge cdn`, which makes it an **Edge Share**. After every Run, `ingest` copies the Share to the Edge's storage (under `shares/open`, in the same layout) as well as to its own store. Consumers anywhere can draw it from there, with credentials that can only read:
 
 ```bash
 duckstring catchment duct share open 's3://edge-bucket/shares/open?key_id=${secret:EDGE_READ_KEY}&secret=${secret:EDGE_READ_SECRET}' \
@@ -140,7 +140,7 @@ The copy to the Edge is separate from the copy to the store, so an Edge that can
 
 ### Requests for fresher data
 
-A Draw from a Share Duct is only as fresh as the Share. When `reports` asks for newer data than the Share holds, the request waits until `ingest` runs again for its own reasons. To let consumers ask for fresher data, the Share takes requests with a bound on how fresh they can ask for, and prints a key to give them:
+A Draw from a Share Duct is only as fresh as the Share. When `reports` asks for newer data than the Share holds, the request waits until `ingest` runs again for its own reasons. To let consumers request fresher data, enable `--requests` on the Share with a freshness bound; the command prints a key to give them:
 
 ```bash
 duckstring catchment share add open transactions@1 products@1 --requests --fresh-within 1h -c ingest
@@ -148,6 +148,6 @@ duckstring catchment duct share open 's3://shared/shares/open?...' \
     --request https://ingest.example.com --key '${secret:OPEN_SHARE_KEY}' --sync -c analytics
 ```
 
-A request runs `ingest`'s pipeline as a Refresh would, but never for data fresher than an hour old, however often consumers ask. A request for fresher data than that is kept, and asked for once the hour has passed. If `ingest`'s Inlets have [windows](scheduling.md), a request made during a window is already answered by what the Share holds.
+A request runs `ingest`'s pipeline as a Refresh would, but never for data fresher than an hour old, however often consumers ask. A request for fresher data than that is kept, and asked for once the hour has passed. If `ingest`'s Inlets have [windows](scheduling.md), once they have run in a window, further requests during that window are already answered by what the Share holds.
 
 The consuming Catchment reads the Share every 10 seconds while a Draw waits on it, and otherwise every 5 minutes; `duckstring catchment duct check open` reads it at once.

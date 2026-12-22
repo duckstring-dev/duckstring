@@ -36,34 +36,27 @@ transactions = "1.0.0"
 products = "1.0.0"
 ```
 
-Nowhere is the pipeline of Ponds specified outside of this list of dependencies. Declaring sources allows the Pond to consume from
-the listed parent Ponds provided they match their major version. That allows upgrades to be made upstream until a major (breaking)
-change is made.
+The pipeline isn't specified anywhere else. Listing Ponds under `[sources]` lets this Pond read from them as long as the major version matches, so upstream Ponds can be upgraded freely until a breaking change.
 
 ## Dependencies
 
-A Pond that imports Python packages declares them in a standard `pyproject.toml`, locked with [uv](https://docs.astral.sh/uv/) into `uv.lock`. The Catchment builds that environment when the Pond is deployed and runs the Pond's Ducks in it, so a deployed Pond runs with exactly the packages it was developed with. Two Ponds can depend on different versions of the same package, and upgrading one Pond's dependencies never touches another's. A Pond without a `pyproject.toml` runs in the Catchment's own environment, which suits Ponds written in SQL.
+A Pond that imports Python packages declares them in a standard `pyproject.toml`, locked with [uv](https://docs.astral.sh/uv/) into `uv.lock`. The Catchment builds that environment when the Pond is deployed and runs the Pond in it, so a deployed Pond runs with exactly the packages it was developed with. Two Ponds can depend on different versions of the same package, and upgrading one Pond's dependencies never touches another's. A Pond without a `pyproject.toml` runs in the Catchment's own environment, which suits Ponds written in SQL.
 
 ## Types
 
-Ponds can have **Sources** (parents) and **Sinks** (children). By position in the graph, a Pond is one of three kinds, declared as `type` in `pond.toml`:
+Ponds can have **Sources** (parents) and **Sinks** (children). By position in the graph, a transformation Pond is one of three kinds, declared as `type` in `pond.toml`:
 
 - **Inlet**: no Sources. Inlets [ingest from external systems](../guides/ingesting_data.md) (an API, a warehouse export, a file drop).
 - **Pond**: both Sources and Sinks.
 - **Outlet**: no Sinks. Outlets produce the final data products that applications and analysts consume.
 
-An **App** is an Outlet that holds a web app, such as a dashboard, instead of transformations. It declares the Ponds it reads as Sources, and the Catchment serves it, starting it when someone opens it and stopping it when nobody is using it. Data an App collects is kept by the Catchment as its Records and Media, which Ponds can read. See [Building Apps](../guides/building_apps.md).
+These three are guidelines rather than hard rules. Even so, if another Pond later needs to draw from an Outlet, it is usually worth splitting out a new Pond, since consumer-facing outputs have different design needs from pipeline tables.
 
-These are more guidelines than hard rules. However, if a Pond was built as an Outlet, typically it is worth remaking as a new Pond if a need
-arises for another Pond to draw from it. Building for consumers typically comes with quite different design considerations than building for
-a pipeline - mandating a Pond strictly as an Outlet avoids the inevitable spaghetti that comes with broadening scope beyond its initial purpose.
+A fourth type, **App** (`type = "app"`), changes how the Pond runs: it serves a web app or service instead of running transformations. It declares the Ponds it reads as Sources, and the Catchment starts it when someone opens it and stops it when nobody is using it. Data an App collects is kept by the Catchment as its **Records** (tables) and **Media** (files), which Ponds can read. See [Building Apps](../guides/building_apps.md).
 
 ## Ripples
 
-Where a Pond is the primary *organisational* unit, a [Ripple](ripples.md) is the primary *operational* unit, where Ripples belong to Ponds. These are similarly organised into a pipeline *within* the Pond. The same Ripple may not run simultaneously, but multiple instances of the same Pond may run concurrently. The main difference is that individual Ripples are not versioned, and dependencies are managed at the Pond level. 
-
-Of course, there's nothing stopping you from using only one Ripple in a Pond - but the purpose of the separation is to split the concepts of
-logical units (Ripples) from ownership, versioning and dependencies (Ponds).
+Ponds are the organisational unit; [Ripples](ripples.md) are the operational units inside them, wired into an internal pipeline in the same way. A single Ripple never runs twice at once, though several runs of the same Pond can overlap. Individual Ripples aren't versioned; ownership, versioning and dependencies live at the Pond level. A Pond can hold a single Ripple when that's all it needs.
 
 ## Versioning
 
@@ -72,9 +65,7 @@ Ponds are deployed to a [Catchment](catchments.md) by name. If a Pond of that na
 - Upgraded if the existing Pond is within the same major version
 - Added in parallel to the existing Pond if it is a new major version
 
-The purpose of this is to allow seamless upgrades for non-breaking changes, and to retain the existing Pond for all its downstream dependencies
-for breaking changes. Following these rules, you can confidently upload changes and upgrade downstream Ponds when possible - no need for strong
-governance on simultaneous upgrades.
+This allows seamless upgrades for non-breaking changes while keeping the existing Pond running for downstream dependencies on breaking changes. You can deploy changes and move downstream Ponds across on their own schedule, without coordinating simultaneous upgrades.
 
 <figure class="ds-figure">
   <video autoplay loop muted playsinline poster="/img/docs/upgrade.poster.webp" aria-label="reports v2 deployed beside v1 in the web UI; the Refresh moves to v2, which starts running while v1 goes quiet">
@@ -95,14 +86,11 @@ reading the last good output.
 
 ## Deployment and Execution
 
-The *execution context* for Duckstring is the [Catchment](catchments.md). This manages execution, orchestration, data cataloging, querying
-and cloud compute configuration. Because orchestration is set against the *downstream* Ponds (**Outlets**), uploaded Ponds are not executed
-until something downstream depends on them.
+Ponds run inside a [Catchment](catchments.md), which handles execution, orchestration, cataloging, querying, cloud compute and serving Apps. Because Refreshes are set on downstream Outlets, a deployed Pond sits idle until something downstream asks for its data.
 
 ## Data
 
-Data is considered to be co-located with a Pond - objects exist adjacent to the logic generating them. A Pond's name and major version 
-defines the *Schema* for its objects. A table `monthly_summary` in the `reports` Pond, under major version 2, may be queried by:
+Each Pond owns the data it produces, and its name and major version define the schema for its tables. A table `monthly_summary` in the `reports` Pond, under major version 2, may be queried by:
 
 ```
 SELECT * FROM reports_v2.monthly_summary

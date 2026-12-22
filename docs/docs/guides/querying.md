@@ -34,7 +34,7 @@ duckstring query "SELECT category, SUM(revenue) FROM sale_line GROUP BY 1 ORDER 
 duckstring query @queries/top_categories.sql
 ```
 
-Save the result instead of printing it with `--csv`, `--json` or `--parquet` and a file name, and download a table's Parquet files, or an Object, with `duckstring get reports.monthly_summary`.
+Save the result to a file instead of printing it with `--csv`, `--json` or `--parquet`. To download a table's Parquet files or an Object directly, run `duckstring get reports.monthly_summary`.
 
 ### What read-only users see
 
@@ -119,8 +119,11 @@ table = client.do_get(flight.Ticket(b"SELECT * FROM reports_v1.monthly_summary")
 Select a Pond in the UI to browse its tables, page through rows and run SQL against them. Objects, such as models and files, are listed there too, and can be downloaded with `duckstring get`.
 
 <figure class="ds-figure">
-  <img src="/img/docs/data-viewer.webp" alt="The data viewer showing reports.monthly_summary with a SQL box and its rows" width="1440" height="900" />
-  <figcaption>The data viewer, opened from the table icon at the top right of a Pond's box.</figcaption>
+  <video autoplay loop muted playsinline poster="/img/docs/catalog.poster.png" aria-label="Selecting reports in the Catchment UI, opening the data viewer on monthly_summary, and running a SQL aggregation">
+    <source src="/img/docs/catalog.webm" type="video/webm" />
+    <source src="/img/docs/catalog.mp4" type="video/mp4" />
+  </video>
+  <figcaption>Opening the data viewer from the table icon at the top right of a Pond's box and running SQL against its published tables.</figcaption>
 </figure>
 
 ## Refreshing on read

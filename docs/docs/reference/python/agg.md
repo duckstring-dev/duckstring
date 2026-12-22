@@ -15,7 +15,7 @@ Metric specs for the builder's [`.aggregate()`](trickle_builder.md#aggregate-and
 .aggregate(by="product_id", total_revenue=agg.sum("revenue"), orders=agg.count())
 ```
 
-All metrics are maintained incrementally. For most, a change costs time proportional to the changed rows. The ones marked "rescan" also extend cheaply when rows are added, but when a row is removed from a group, that group is recomputed from its current rows.
+All metrics are maintained incrementally. For most, a change costs time proportional to the changed rows. The [extremes and logical reductions](#extremes-and-logical-reductions) below also extend cheaply when rows are added, but when a row is removed from a group, that group is recomputed from its current rows.
 
 NULLs are ignored unless stated otherwise, so a group with only NULL inputs produces NULL.
 

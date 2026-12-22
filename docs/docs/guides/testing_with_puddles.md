@@ -15,6 +15,14 @@ duckstring pond run         # run the Pond against them
 duckstring pond puddle ls        # look at what came out
 ```
 
+<figure class="ds-figure">
+  <video autoplay loop muted playsinline poster="/img/docs/puddles-dev-loop.poster.png" aria-label="Terminal recording running duckstring pond hydrate, duckstring pond run, and duckstring pond puddle ls locally inside the sales Pond">
+    <source src="/img/docs/puddles-dev-loop.webm" type="video/webm" />
+    <source src="/img/docs/puddles-dev-loop.mp4" type="video/mp4" />
+  </video>
+  <figcaption>Hydrating sample Sources, running <code>sales</code> locally, and inspecting the resulting Puddle and output tables with no Catchment running.</figcaption>
+</figure>
+
 ## Defining Puddles
 
 Puddles live in `src/puddles.py`. Each is a function decorated with `@puddle`, naming the Source table it stands in for. The function builds the data and either writes it or returns it:
@@ -93,7 +101,7 @@ def transactions(p):
     return p.read_source().filter("store_id IN (1, 2)")
 ```
 
-The definition isn't run against the data here. It becomes a query, which runs on the Catchment through its [query API](../reference/cli/data.md#query), so only the rows the filter keeps come back. That works for anything you can express with DuckDB relations over `read_source`: filters, projections, joins between the Source's tables, aggregates and samples by key hash. A definition that fetches rows into Python first can't be sent to the Catchment, and hydrating refuses it. Reading needs a key for the Catchment that can read its tables.
+Your machine doesn't pull the full table to filter it. The Puddle becomes a query that runs on the Catchment through its [query API](../reference/cli/data.md#query), so only the matching rows come back. That works for anything you can express with DuckDB relations over `read_source`: filters, projections, joins between the Source's tables, aggregates and samples by key hash. A definition that fetches rows into Python first can't be sent to the Catchment, and hydrating refuses it. Hydrating from a Catchment needs an API key with read access to its tables.
 
 For a large Source, copying even a filtered sample can be slow. `duckstring pond hydrate --live` copies nothing:
 
@@ -102,7 +110,7 @@ duckstring pond hydrate --live
 duckstring pond run
 ```
 
-A Source with no Puddle is then read whole, and a Puddle that uses `read_source` is read through its query, each time a run reads the Source. Nothing is written locally. The hydration time is recorded, and runs read each live Source as it stood then, so results stay close to stable until you hydrate again. Nothing on the Catchment changes because you are reading it. If the Catchment has since dropped a plain table's version from then, its newest stands in, with a warning. When the data must not move under you, copy it instead (without `--live`).
+A Source with no Puddle is read in full, and a Puddle using `read_source` runs its query on the Catchment each time a local run reads it. Nothing is written locally, and nothing on the Catchment changes. Hydrating records the current time, and later runs read each live Source as it stood then, keeping results stable until you hydrate again. The exception is a plain table whose version from that time has since been dropped by the Catchment, in which case its newest version stands in with a warning. When the data must not move under you, copy it locally instead (without `--live`).
 
 `--as-at` hydrates as of an earlier time, which is useful for reproducing a result someone saw yesterday.
 
@@ -170,7 +178,7 @@ duckstring pond run                        # back to the baseline
 
 The changes come from one of two places.
 
-**Real history.** `--as-at` copies each Source's state at that time and every change since (through the query of a Puddle that uses `read_source`, so the copy holds only what it keeps). With `--live`, a Source's history is read from the Catchment instead, each run asking for the change since the last, and keeps growing as the Catchment runs, so incremental runs can follow production forward.
+**Real history.** `--as-at` copies each Source's state at that time plus every change since; if a Puddle uses `read_source`, those copies are filtered through its query. With `--live`, each incremental run reads the changes since the last directly from the Catchment, so local runs can follow production forward as new data arrives.
 
 **Steps.** A new pipeline has no history to replay. `@puddle.step` writes a Source's next window instead:
 
@@ -190,11 +198,11 @@ A step runs when the target lies beyond the history a Source's Puddle holds, so 
 
 ### Choosing the next window
 
-Like a Refresh, an incremental run first brings every Source up to a target freshness. The default, `--next-change`, is the next time any Source changed. `--next-run` replays the windows the Pond itself ran in production, `--most-recent` goes as far as every Source has reached, and `--to` names a time. Each Source is then read as it stood when the last of them got there, and the run's freshness is the oldest of theirs, as it would be on a Catchment.
+Like a Refresh, an incremental run first brings every Source up to a target freshness. The default, `--next-change`, is the next time any Source changed. `--next-run` replays the windows the Pond itself ran in production, `--most-recent` goes as far as every Source has reached, and `--to` names a time. Every Source advances to its earliest recorded point at or after that target; once all Sources have reached it, each is read at its latest version available at that moment, and the run's freshness is the oldest among them, just as on a Catchment.
 
-A copied Source runs out of history at some point. From then on only a step can bring it further, and once no Source has history left, steps are stamped with the current time. That is a jump in time: a Ripple working relative to `pond.f` ("the last 24 hours") or a retention window sees it. A step can give its rows timestamps within its own window (`p.previous_f` to `p.f`) to keep them plausible.
+A copied Source runs out of history at some point. From then on only a step can bring it further, and once no Source has history left, steps are stamped with the current time. That is a jump in time: a Ripple working relative to the run's freshness (`pond.f`, such as "the last 24 hours") or a retention window sees it. A step can give its rows timestamps within its own window (`p.previous_f` to `p.f`) to keep them plausible.
 
-Replaying a definition through history, and following a live one, both compare what it gives at one position with what it gave at the last. A definition has to give the same rows for the same data: a filter, a join, or a sample by a hash of the key, never a random sample.
+Replaying a `read_source` Puddle through history, or following a live Source, works by comparing the query's result at one point in time with its result at the last. The query therefore must be deterministic: a filter, a join, or a sample by key hash, never a random sample.
 
 ### The Pond's own previous output
 

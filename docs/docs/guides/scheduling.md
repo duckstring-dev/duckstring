@@ -52,7 +52,7 @@ A recurring Refresh repeats the request. With a period of a day, the pipeline ru
 duckstring refresh add reports --every 1d
 ```
 
-The day counts from the later of the last request and the last refresh of the data. If `reports` hasn't been refreshed in the last day, the first request goes as soon as you add it, and each later one is due a day after the one before, so a Refresh first sent at 06:00 keeps asking at about 06:00. Any other refresh of `reports`, a manual one or a Sink's demand, moves it on, so it never adds a run the data didn't need. The data is at most a day plus the pipeline's run time old. If a run takes longer than the period, the next starts as soon as it can, without runs piling up.
+The day counts from the later of the last request and the last refresh of the data. If `reports` hasn't been refreshed in the last day, the first request goes as soon as you add it, and each later one is due a day after the one before, so a Refresh first sent at 06:00 keeps asking at about 06:00. Any other refresh of `reports` (manual or from a Sink) pushes the next due time forward by a day, so it never adds a run the data didn't need. As a result, the data is at most a day old plus the pipeline's run time. If a run takes longer than the period, the next starts as soon as it can, without runs piling up.
 
 Periods combine units, such as `30m`, `12h` or `1h30m`.
 
@@ -103,7 +103,7 @@ In the web UI it's the first choice under **Recurring Refresh**. The canvas then
   <figcaption>A Pond's recurring Refreshes and Taps are listed at the foot of its box.</figcaption>
 </figure>
 
-A continuous Refresh doesn't always give the freshest data on average. The pacing starts the Ponds before the slowest step as soon as it starts a run, so their output can wait for it to finish, adding up to one run of that step to the data's age. Where that matters, a Refresh every N a little longer than the slowest step can be fresher on average for less compute, depending on how the run times before the slowest step line up with it. The [Playground](https://playground.duckstring.com)'s run charts show the data's age under each.
+A continuous Refresh doesn't always give the freshest data on average. Because pacing starts upstream Ponds as soon as the slowest step begins a run, their output may sit waiting until that step finishes, adding up to one run of the bottleneck to the data's age. Where that matters, a recurring `--every` Refresh with a period slightly longer than the slowest step's run time can give fresher data on average for less compute, depending on how long the upstream steps take. The [Playground](https://playground.duckstring.com)'s run charts show the data's age under each.
 
 ## Only while it's used
 

@@ -43,7 +43,7 @@ A window's `--every` takes a single pair only, such as `1d` or `12h`.
 
 ## Times
 
-Window `--start` and `--until` take ISO 8601 timestamps, such as `2026-10-01T02:00:00+00:00`. `--start` also accepts `HH:MM`, meaning that time today in UTC. Freshness values in the API and run history are ISO 8601 in UTC.
+`--start` and `--until` on `window add` and `refresh add` take ISO 8601 timestamps, such as `2026-10-01T02:00:00+00:00`. `--start` also accepts `HH:MM`, meaning that time today in UTC. Freshness values in the API and run history are ISO 8601 in UTC.
 
 ## Credential references
 
@@ -98,7 +98,7 @@ s3://shared/shares/open?credentials_url=https%3A%2F%2Fkeys.example.com%2Fopen&cr
 | `endpoint` | Another endpoint, such as an emulator. |
 | `credentials_url`, `credentials_token` | Short-lived access tokens from a URL, in place of the others (see [Credentials from a URL](#credentials-from-a-url)). |
 
-DuckDB reads and writes with an access token made from the Google credentials, which is renewed while less than 40 minutes of its hour remain.
+DuckDB reads and writes with an access token made from the Google credentials, which is renewed when less than 40 minutes of its hour remain.
 
 ```text
 gs://my-lake/duckstring
@@ -133,7 +133,7 @@ A store reached with credentials someone else mints, such as a [Share](cli/catch
 | Google Cloud Storage | `token`: an OAuth access token. |
 | Azure | `sas`: a shared access signature. |
 
-They are fetched again once less than 10 minutes of their life remain, or every 15 minutes without an `expires_at`. Stores naming the same address and token share one answer, so a credential covering two buckets lets a copy between them run on the storage service.
+They are fetched again once less than 10 minutes of their life remain, or every 15 minutes without an `expires_at`. Stores naming the same address and token share the cached credentials, so a credential covering two buckets lets a copy between them run on the storage service.
 
 ## Destination URIs
 
@@ -200,7 +200,7 @@ A standard libpq connection URI (`postgresql://` also works). Tables are created
 records:
 ```
 
-The Catchment's own [Records](../guides/records_and_media.md). Tables are created in a schema named after the Pond's line, `{name}_v{major}`, readable by every App. Delivery is as for `postgres://`. The Pond's name must be lower-case letters, digits and underscores, starting with a letter or underscore, and `mode=changes` isn't available.
+The Catchment's own [Records](../guides/records_and_media.md). Tables are created in a schema named after the Pond's line, `{name}_v{major}`, readable by every App. Delivery is as for `postgres://`. The Pond's name must be lower-case letters, digits and underscores, starting with a letter or underscore, and `--mode changes` isn't available.
 
 ### `ducklake:`
 
@@ -363,7 +363,7 @@ Each line has:
 | `state` | `running`, or `stopped` while the App is killed. |
 | `restart` | A counter that goes up each time the App is restarted. Instances started before it changed should be replaced. |
 | `scale` | The App's scaling settings: `instances`, `min_instances`, `concurrency`, `stop_grace_s`, and `hold` (an operator's fixed count, or `null`). See [Scaling Apps](../guides/scaling_apps.md). |
-| `env` | Environment variables the line's instances need beyond Edge storage: the secrets the App declares with [`[pond] secrets`](pond_toml.md#pond), and for an App with [Records or Media](../guides/records_and_media.md), `DUCKSTRING_RECORDS_URL` (its Records as reached from another machine), `DUCKSTRING_RECORDS_CA` (a certificate to trust for them, when the Catchment's PostgreSQL uses its own), `DUCKSTRING_MEDIA_URL` (its Media's object-store location) and `DUCKSTRING_MEDIA_LINK_KEY` (the key its [Media links](python/app.md#media_link) are signed with: an Edge that serves them checks HMAC-SHA256 of `{path}\n{expires}` under it, base64url without padding, against `s`, and the expiry `e` in Unix seconds against its clock). The Edge gives its instances credentials for that object store itself. Never log it. |
+| `env` | Environment variables the line's instances need beyond Edge storage: the secrets declared in [`[pond] secrets`](pond_toml.md#pond), plus Records and Media variables for Apps using [Records or Media](../guides/records_and_media.md): `DUCKSTRING_RECORDS_URL` (its Records address from another machine), `DUCKSTRING_RECORDS_CA` (the certificate to trust when the Catchment's PostgreSQL uses its own), `DUCKSTRING_MEDIA_URL` (its Media object-store location) and `DUCKSTRING_MEDIA_LINK_KEY` (the HMAC-SHA256 signing key for [Media links](python/app.md#media_link), verifying `{path}\n{expires}` as unpadded base64url against `s` and Unix-second expiry `e` against the clock). The Edge gives its instances credentials for that object store itself. Never log `env` or `DUCKSTRING_MEDIA_LINK_KEY`. |
 | `error` | Why the line can't serve, such as Media on the Catchment's own disk, or `null`. |
 | `taps` | Whether the App has [Taps](../guides/serving_apps_with_taps.md), so its requests matter to the Catchment. |
 | `served` | Whether this is the major a request for `/apps/{name}/` without one is sent to. |
@@ -414,7 +414,7 @@ A line's `freshness.json` is written after each copy:
 
 A [Share Duct](cli/catchment.md#duct-share) with `--via` keeps a replica of the Share in that store, with the same layout. A line's replica is brought up to date when a Draw needs data newer than the replica's `freshness.json` says it holds: the store's `freshness.json` is read first, the files are copied, and the replica's `freshness.json` is written last. A copy never replaces a replica's `_trickle.json` with an older Run's.
 
-While a Catchment copies a line, it holds `{pond}/m{major}/.duckstring-lease.json` in the replica, `{"holder": id, "until": time}`, renewed every minute and good for 5. Another Catchment needing the line waits while the lease is held and reads the replica once it is released, or copies the line itself once the lease has lapsed. The lease only saves copying the same files twice: two Catchments copying at once leave a correct replica. Every Catchment using a replica can write to it.
+While a Catchment copies a line, it holds `{pond}/m{major}/.duckstring-lease.json` in the replica, `{"holder": id, "until": time}`, renewed every minute and valid for 5 minutes. Another Catchment needing the line waits while the lease is held and reads the replica once it is released, or copies the line itself once the lease has lapsed. The lease only saves copying the same files twice: two Catchments copying at once leave a correct replica. Every Catchment using a replica can write to it.
 
 A reader takes each file from the replica only when its MD5 matches the store's `_duckstring_sums.json`, and reads `_trickle.json`, `_duckstring_sums.json` and any other file from the Share's store.
 

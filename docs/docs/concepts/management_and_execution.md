@@ -36,11 +36,23 @@ Each running Pond gets its own worker process, called a **Duck**, which runs the
 
 Occasionally one computation is too large for a Duck's memory, usually when a Trickle has to be recomputed in full. A Pond can allow that work to be sent to a larger engine, called a **Flock**: MotherDuck, which runs DuckDB itself, or a distributed engine such as StarRocks or Amazon Athena. DuckDB stays the authority on the result. On an engine that isn't DuckDB, only computations measured to give DuckDB's results are sent, and a sample of each result is recomputed in the Duck and compared before it's used. If anything goes wrong, the work runs in the Duck instead.
 
+## Apps
+
+An App starts on demand on the Catchment's machine when a request arrives and stops after it has been idle. Apps that need more capacity can scale to multiple instances on the Catchment or on cloud compute ([Scaling Apps](../guides/scaling_apps.md)), or publish to an [Edge](../guides/serving_apps_from_an_edge.md) so they keep serving while the Catchment sleeps.
+
 ## Failures
 
 When a Ripple fails, Duckstring can retry it within the same Pond Run, and can retry the whole Pond Run the next time a Source updates. Both retry budgets are set in `pond.toml`. By default a failed Ripple is retried once within its run, and a failed run isn't retried when a Source updates. Once they're used up, the Pond is marked failed.
 
 Nothing from a failed run is published, so downstream Ponds keep reading the last good output. They're marked blocked rather than failed, so a failure only shows at its root. A failed Pond recovers when a later run succeeds, when a fixed version is deployed, or when it's cleared by hand. Each failure's error and traceback appear in the run history, and failures can also be sent as alerts to a webhook or email address.
+
+<figure class="ds-figure">
+  <video autoplay loop muted playsinline poster="/img/docs/failure-recovery.poster.png" aria-label="In the web UI, sales v1.0.3 fails with an error, reports is marked blocked downstream, and deploying fixed sales v1.0.4 clears the failure and unblocks reports">
+    <source src="/img/docs/failure-recovery.webm" type="video/webm" />
+    <source src="/img/docs/failure-recovery.mp4" type="video/mp4" />
+  </video>
+  <figcaption>A broken deploy fails <code>sales</code> and blocks <code>reports</code> downstream without overwriting published output. Deploying a fix clears the failure and resumes the pipeline automatically.</figcaption>
+</figure>
 
 ## Control
 
@@ -58,5 +70,5 @@ Beyond Refreshes, a few commands act directly on a Pond's execution. They're ava
 
 ## See also
 
-- Guides: [Running on a Server](../guides/running_on_a_server.md), [Hosting on a Platform](../guides/hosting_on_a_platform.md), [Cloud Compute on AWS](../guides/cloud_compute_on_aws.md), [Cloud Compute on Azure](../guides/cloud_compute_on_azure.md), [Cloud Compute on Google Cloud](../guides/cloud_compute_on_google_cloud.md), [Monitoring and Failures](../guides/monitoring_and_failures.md)
-- Reference: [CLI Overview](../reference/cli/index.md), [duckstring control](../reference/cli/control.md), [duckstring duck](../reference/cli/duck.md), [Environment Variables](../reference/environment.md), [HTTP API](../reference/http_api.md)
+- Guides: [Running on a Server](../guides/running_on_a_server.md), [Hosting on a Platform](../guides/hosting_on_a_platform.md), [Scaling Apps](../guides/scaling_apps.md), [Serving Apps from an Edge](../guides/serving_apps_from_an_edge.md), [Cloud Compute on AWS](../guides/cloud_compute_on_aws.md), [Cloud Compute on Azure](../guides/cloud_compute_on_azure.md), [Cloud Compute on Google Cloud](../guides/cloud_compute_on_google_cloud.md), [Monitoring and Failures](../guides/monitoring_and_failures.md)
+- Reference: [CLI Overview](../reference/cli/index.md), [duckstring control](../reference/cli/control.md), [duckstring duck](../reference/cli/duck.md), [duckstring app](../reference/cli/app.md), [duckstring edge](../reference/cli/edge.md), [Environment Variables](../reference/environment.md), [HTTP API](../reference/http_api.md)

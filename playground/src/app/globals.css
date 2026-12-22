@@ -1,8 +1,9 @@
 @import "tailwindcss";
 
 body {
-  background: #201e21;
+  background: #0a0a0c;
   color: #fff;
+  -webkit-font-smoothing: antialiased;
   /* Don't let canvas pans become pull-to-refresh / back-swipe on mobile. */
   overscroll-behavior: none;
 }
@@ -35,19 +36,19 @@ body {
    The library stylesheet loads after this file, so force with !important and
    also set the v12 CSS variables. */
 .react-flow {
-  --xy-controls-button-background-color: #1a1a1f;
-  --xy-controls-button-background-color-hover: #27272a;
+  --xy-controls-button-background-color: #111114;
+  --xy-controls-button-background-color-hover: #18181d;
   --xy-controls-button-color: #e4e4e7;
   --xy-controls-button-color-hover: #ffffff;
-  --xy-controls-button-border-color: #3f3f46;
+  --xy-controls-button-border-color: rgba(255, 255, 255, 0.1);
 }
 .react-flow__controls-button {
-  background-color: #1a1a1f !important;
-  border-bottom: 1px solid #3f3f46 !important;
+  background-color: #111114 !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
   color: #e4e4e7 !important;
 }
 .react-flow__controls-button:hover {
-  background-color: #27272a !important;
+  background-color: #18181d !important;
 }
 .react-flow__controls-button svg {
   fill: #e4e4e7 !important;

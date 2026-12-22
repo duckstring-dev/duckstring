@@ -12,7 +12,7 @@ const MODES: { mode: Mode; label: string }[] = [
 export function ModeSwitch({ current }: { current: Mode }) {
   const setMode = useModeStore((s) => s.setMode);
   return (
-    <div role="tablist" aria-label="Playground mode" style={{ display: 'inline-flex', border: '1px solid #3f3f46', borderRadius: 6, overflow: 'hidden' }}>
+    <div role="tablist" aria-label="Playground mode" style={{ display: 'inline-flex', border: '1px solid rgba(255, 255, 255, 0.12)', background: '#0a0a0c', borderRadius: 7, padding: 2, gap: 2 }}>
       {MODES.map(({ mode, label }) => {
         const active = mode === current;
         return (
@@ -28,15 +28,15 @@ export function ModeSwitch({ current }: { current: Mode }) {
               setMode(mode);
             }}
             style={{
-              background: active ? `${THEME_BRAND}22` : 'transparent',
+              background: active ? `${THEME_BRAND}20` : 'transparent',
               color: active ? THEME_BRAND : '#a1a1aa',
               border: 'none',
+              borderRadius: 5,
               padding: '3px 10px',
-              fontSize: 11,
+              fontSize: 11.5,
               fontWeight: 600,
-              letterSpacing: '0.04em',
               cursor: active ? 'default' : 'pointer',
-              fontFamily: 'inherit',
+              fontFamily: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
               minHeight: 26,
             }}
           >

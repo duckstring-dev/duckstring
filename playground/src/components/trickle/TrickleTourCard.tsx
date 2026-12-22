@@ -10,7 +10,7 @@ import { useIsMobile, useIsShort } from '@/lib/useIsMobile';
 import { BothDeleted, ChangeLog, Consolidation, JoinPairs, LegendFigure, Rules, WeightedRows } from './Figures';
 import { JoinGrid } from './JoinGrid';
 import { NextChoices } from '../NextChoices';
-import { MONO } from './theme';
+import { MONO, SANS } from './theme';
 
 // The tour's card. Chapter 1 cards sit in the middle of the canvas with a figure, over a dimmed pipeline.
 // Chapter 2 cards float at the bottom left (the bottom on a phone, or the top when pointing at the sidebar)
@@ -22,13 +22,13 @@ function Inline({ text }: { text: string }) {
     <>
       {text.split('`').map((part, i) =>
         i % 2 ? (
-          <code key={i} style={{ color: '#e4e4e7', background: '#27272a', borderRadius: 3, padding: '0 4px' }}>
+          <code key={i} style={{ fontFamily: MONO, fontSize: '0.9em', color: '#e4e4e7', background: '#18181d', border: '1px solid rgba(255, 255, 255, 0.08)', borderRadius: 4, padding: '1px 5px' }}>
             {part}
           </code>
         ) : (
           part.split('**').map((bit, j) =>
             j % 2 ? (
-              <strong key={`${i}-${j}`} style={{ color: '#e4e4e7' }}>{bit}</strong>
+              <strong key={`${i}-${j}`} style={{ color: '#fafafa', fontWeight: 600 }}>{bit}</strong>
             ) : (
               bit.split('*').map((it, k) => (k % 2 ? <em key={`${i}-${j}-${k}`}>{it}</em> : it))
             ),
@@ -82,15 +82,15 @@ function Button({ onClick, children, primary, quiet, testId }: {
       style={{
         minHeight: 40,
         padding: quiet ? '0 6px' : '0 14px',
-        borderRadius: 6,
+        borderRadius: 7,
         fontSize: quiet ? 12 : 13,
         fontWeight: 600,
         cursor: 'pointer',
         fontFamily: 'inherit',
         whiteSpace: 'nowrap',
-        background: primary ? THEME_BRAND : 'transparent',
-        color: primary ? '#0f0f14' : quiet ? '#71717a' : '#e4e4e7',
-        border: primary ? `1px solid ${THEME_BRAND}` : quiet ? '1px solid transparent' : '1px solid #3f3f46',
+        background: primary ? THEME_BRAND : quiet ? 'transparent' : '#18181d',
+        color: primary ? '#0a0a0c' : quiet ? '#71717a' : '#e4e4e7',
+        border: primary ? `1px solid ${THEME_BRAND}` : quiet ? '1px solid transparent' : '1px solid rgba(255, 255, 255, 0.12)',
       }}
     >
       {children}
@@ -102,7 +102,7 @@ let autoStarted = false; // the first-visit logic runs once per page load
 
 
 // The card's edge, given per side (see the panel style).
-const EDGE = '1px solid #3f3f46';
+const EDGE = '1px solid rgba(255, 255, 255, 0.12)';
 export function TrickleTourCard() {
   const isMobile = useIsMobile();
   const open = useTrickleTour((t) => t.open);
@@ -206,22 +206,22 @@ export function TrickleTourCard() {
           zIndex: 50,
           display: 'flex',
           flexDirection: 'column',
-          background: '#18181d',
+          background: '#111114',
           borderTop: EDGE,
           borderLeft: EDGE,
           borderRight: EDGE,
           borderBottom: flat ? 'none' : EDGE,
-          borderRadius: 10,
-          ...(flat ? { borderRadius: '10px 10px 0 0' } : {}),
-          boxShadow: '0 12px 32px rgba(0, 0, 0, 0.55)',
+          borderRadius: 12,
+          ...(flat ? { borderRadius: '12px 12px 0 0' } : {}),
+          boxShadow: '0 16px 40px rgba(0, 0, 0, 0.6)',
           color: '#e4e4e7',
-          fontFamily: MONO,
-          padding: flat ? '4px 14px 8px' : '8px 14px 12px',
+          fontFamily: SANS,
+          padding: flat ? '4px 14px 8px' : '10px 14px 12px',
           outline: 'none',
         }}
       >
         <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center', minHeight: flat ? 30 : 36 }}>
-          <span style={{ fontSize: 10, fontWeight: 700, color: '#71717a', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
+          <span style={{ fontFamily: MONO, fontSize: 10, fontWeight: 700, color: '#71717a', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
             {CHAPTERS[step.chapter]} · {position} of {inChapter.length}
           </span>
           <span style={{ flex: 1 }} />
@@ -234,15 +234,20 @@ export function TrickleTourCard() {
         <div style={flat ? { flex: 1, minHeight: 0, display: 'flex', gap: 16 } : { display: 'contents' }}>
         <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
           <div aria-live="polite">
-            <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>{step.title}</div>
+            <div style={{ fontSize: 15, fontWeight: 700, letterSpacing: '-0.01em', color: '#fafafa', marginBottom: 6 }}>{step.title}</div>
             {body && (
-              <div style={{ fontSize: 12.5, color: '#c4c4cc', lineHeight: 1.55 }}>
+              <div style={{ fontSize: 13.5, color: '#c4c4cc', lineHeight: 1.55 }}>
                 <Copy text={body} />
+              </div>
+            )}
+            {isLast && step.choices && (
+              <div style={{ fontSize: 13, fontWeight: 600, color: THEME_BRAND, marginTop: 10 }}>
+                Get your ducks in a row.
               </div>
             )}
           </div>
           {step.figure && (
-            <div style={{ marginTop: 12, background: '#111115', border: '1px solid #2c2c33', borderRadius: 8, padding: 10 }}>
+            <div style={{ marginTop: 12, background: '#0a0a0c', border: '1px solid rgba(255, 255, 255, 0.08)', borderRadius: 8, padding: 10 }}>
               <FigureView figure={step.figure} />
             </div>
           )}

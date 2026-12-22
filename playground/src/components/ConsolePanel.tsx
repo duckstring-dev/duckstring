@@ -61,8 +61,8 @@ export function ConsolePanel() {
   return (
     <div
       style={{
-        borderTop: '1px solid #27272a',
-        background: '#0c0c10',
+        borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+        background: '#0d0d10',
         fontFamily: 'ui-monospace, SFMono-Regular, monospace',
         flexShrink: 0,
       }}
