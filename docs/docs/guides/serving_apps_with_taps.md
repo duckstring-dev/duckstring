@@ -28,12 +28,12 @@ Key for Tap 'dashboard' on 'reports@1'. Copy this key now - it will only be show
 In the web UI, select the Pond and choose **Taps (Refresh on Request)** at the foot of its Refresh section:
 
 <figure class="ds-figure">
-  <img src="/img/docs/tap-add.webp" alt="The add-Tap dialog with the name dashboard and Fresh within 5 minutes" width="460" height="208" />
+  <img src="/img/docs/tap-add.webp" alt="The add-Tap dialog with the name dashboard and Fresh within 5 minutes" width="420" height="176" />
   <figcaption>Adding a Tap in the web UI.</figcaption>
 </figure>
 
 <figure class="ds-figure">
-  <img src="/img/docs/tap-key.webp" alt="The new Tap's key, shown once with a Copy button" width="460" height="206" />
+  <img src="/img/docs/tap-key.webp" alt="The new Tap's key, shown once with a Copy button" width="420" height="170" />
   <figcaption>The key is shown once.</figcaption>
 </figure>
 
@@ -55,7 +55,7 @@ A Tap belongs to one major version of the Pond, the highest deployed unless you 
 A query is always answered at once from the data already published, and the Refresh it sends lands for the queries after it. While queries keep coming, the data an app sees is never older than `--fresh-within` plus the pipeline's run time.
 
 <figure class="ds-figure">
-  <video autoplay loop muted playsinline poster="/img/docs/tap-refresh.poster.png" aria-label="An idle Catchment pipeline with a Tap on reports receives a query over /api/query, returns immediately with published data, refreshes the pipeline upstream and downstream, and returns to idle">
+  <video autoplay loop muted playsinline poster="/img/docs/tap-refresh.poster.webp" aria-label="An idle Catchment pipeline with a Tap on reports receives a query over /api/query, returns immediately with published data, refreshes the pipeline upstream and downstream, and returns to idle">
     <source src="/img/docs/tap-refresh.webm" type="video/webm" />
     <source src="/img/docs/tap-refresh.mp4" type="video/mp4" />
   </video>
@@ -128,7 +128,7 @@ duckstring refresh tap ls reports
 The Queries and Refreshes columns show how often the app reads and how often it actually caused a run. The same counts are on `/metrics` as `duckstring_tap_queries_total` and `duckstring_tap_refreshes_total`, and the web UI lists a Pond's Taps at the foot of its Refresh section, where clicking one shows these details:
 
 <figure class="ds-figure">
-  <img src="/img/docs/tap-detail.webp" alt="The dashboard Tap's details: fresh within 5 minutes, its last query, 14 queries and 0 refreshes, with Rotate and Delete" width="460" height="222" />
+  <img src="/img/docs/tap-detail.webp" alt="The dashboard Tap's details: fresh within 5 minutes, its last query, 14 queries and 0 refreshes, with Rotate and Delete" width="420" height="186" />
   <figcaption>A Tap's details in the web UI. Here a continuous Refresh keeps the Pond fresh, so the app's queries haven't needed to refresh it.</figcaption>
 </figure>
 

@@ -42,7 +42,7 @@ Suppose `sales` 1.2.0 renames `revenue` to `gross_revenue`. Every successful run
 - Alert channels subscribed to `contract` are notified.
 
 <figure class="ds-figure">
-  <img src="/img/docs/contract-sidebar.webp" alt="The reports sidebar showing Failed, Contract violation, with the message that column monthly_summary.tx_count was dropped" width="320" height="390" />
+  <img src="/img/docs/contract-sidebar.webp" alt="The reports sidebar showing Failed, Contract violation, with the message that column monthly_summary.tx_count was dropped" width="320" height="430" />
   <figcaption>A contract violation in the web UI, naming the dropped column.</figcaption>
 </figure>
 

@@ -94,7 +94,7 @@ duckstring pond deploy
 Open http://127.0.0.1:7474/apps/sales_dashboard/ on a local Catchment. The first request starts the App and waits until `health` answers, about two seconds here.
 
 <figure class="ds-figure">
-  <video autoplay loop muted playsinline poster="/img/docs/apps.poster.png" aria-label="In the Catchment web UI, selecting sales_dashboard at the end of the pipeline and opening the hosted dashboard served at /apps/sales_dashboard/v1/">
+  <video autoplay loop muted playsinline poster="/img/docs/apps.poster.webp" aria-label="In the Catchment web UI, selecting sales_dashboard at the end of the pipeline and opening the hosted dashboard served at /apps/sales_dashboard/v1/">
     <source src="/img/docs/apps.webm" type="video/webm" />
     <source src="/img/docs/apps.mp4" type="video/mp4" />
   </video>

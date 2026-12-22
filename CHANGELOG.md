@@ -41,6 +41,8 @@ A redesigned web UI, tracking of what Runs use, and memory that fits many small 
 
 ### Fixes
 
+- A failed or killed Pond's Ripples no longer show as running in the web UI and `/api/status`, as one could when
+  several of the Pond's Runs were in flight.
 - `POST /api/ponds/{name}/duck` changes only the fields it's sent. Before, changing one compute setting in the web UI
   cleared the Pond's others.
 

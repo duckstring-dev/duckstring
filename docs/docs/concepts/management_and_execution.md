@@ -47,7 +47,7 @@ When a Ripple fails, Duckstring can retry it within the same Pond Run, and can r
 Nothing from a failed run is published, so downstream Ponds keep reading the last good output. They're marked blocked rather than failed, so a failure only shows at its root. A failed Pond recovers when a later run succeeds, when a fixed version is deployed, or when it's cleared by hand. Each failure's error and traceback appear in the run history, and failures can also be sent as alerts to a webhook or email address.
 
 <figure class="ds-figure">
-  <video autoplay loop muted playsinline poster="/img/docs/failure-recovery.poster.png" aria-label="In the web UI, sales v1.0.3 fails with an error, reports is marked blocked downstream, and deploying fixed sales v1.0.4 clears the failure and unblocks reports">
+  <video autoplay loop muted playsinline poster="/img/docs/failure-recovery.poster.webp" aria-label="In the web UI, a new version of sales fails with an error, reports is marked blocked downstream, and deploying a fixed sales clears the failure and unblocks reports">
     <source src="/img/docs/failure-recovery.webm" type="video/webm" />
     <source src="/img/docs/failure-recovery.mp4" type="video/mp4" />
   </video>

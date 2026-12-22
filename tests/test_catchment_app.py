@@ -731,6 +731,21 @@ def test_failed_event_marks_pond_then_clears(catchment_client):
     assert not st["is_failed"] and not st["is_blocked"] and st["failures"] == 0
 
 
+def test_a_failed_ponds_ripples_are_not_shown_running(catchment_client):
+    """With Runs pipelined, the demand of a later one starts the Ripple again in the engine's model once an earlier
+    one has failed the Pond. Nothing runs, so the status mustn't say so."""
+    _deploy(catchment_client, name="outlet", version="2.0.0", kind="outlet",
+            toml_text=OUTLET_ONLY_TOML, pond_py_text=POND_PY_TWO_RIPPLES)
+    catchment_client.post("/api/duck/outlet/2/events",
+                          json={"kind": "failed", "ripple": "load", "f": "2026-01-01T00:00:00+00:00", "status": "failed"})
+    driver = catchment_client.app.state.driver
+    rid = next(r for r, rip in driver.state.ripples.items() if rip.pond_id == "outlet@2" and rip.name == "load")
+    driver.state.ripple_states[rid].is_running = True
+    st = _pond_status(catchment_client, "outlet")
+    assert st["status"] == "failed"
+    assert "running" not in {r["status"] for r in st["ripples"]} and st["active_runs"] == []
+
+
 def test_kill_endpoint_parks_pond(catchment_client):
     _deploy(catchment_client, name="outlet", version="2.0.0", kind="outlet",
             toml_text=OUTLET_ONLY_TOML, pond_py_text=POND_PY_TWO_RIPPLES)

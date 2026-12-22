@@ -5414,9 +5414,12 @@ class Driver(EdgesMixin, SharesMixin, TapsMixin, PuddlesMixin):
                     if rip.pond_id != key:
                         continue
                     rs = self.state.ripple_states[rid]
+                    # Demand left from pipelined Runs can start a failed or killed Pond's Ripple in the engine's
+                    # model, though its Duck runs nothing.
+                    running = rs.is_running and not (ps.is_failed or ps.is_killed)
                     ripples.append({
                         "name": rip.name,
-                        "status": _demand_status(rs, rs.is_running),
+                        "status": _demand_status(rs, running),
                         "gen": rs.runs_started,
                         "runs_completed": rs.runs_completed,
                         "demand_f": ts(min_demand(rs.demand)),

@@ -28,7 +28,7 @@ def join_lines(pond):
 ```
 
 <figure class="ds-figure">
-  <img src="/img/docs/ripples-in-a-pond.webp" alt="The sales Pond in the web UI, with its Ripples price_tiers and daily_sales both feeding join_lines" width="438" height="270" />
+  <img src="/img/docs/ripples-in-a-pond.webp" alt="The sales Pond in the web UI, with its Ripples price_tiers and daily_sales both feeding join_lines" width="600" height="230" />
   <figcaption>The <code>sales</code> Pond in the web UI, with its three Ripples.</figcaption>
 </figure>
 
