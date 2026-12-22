@@ -2,7 +2,7 @@
 
 Notable changes per release. Versions before 0.5.0 are recorded in the git history and the `v*` tags.
 
-## 0.11.0 — unreleased
+## 0.11.0 — 2026-12-22
 
 A redesigned web UI, tracking of what Runs use, and memory that fits many small Ponds. Needs `duckstring-trickle`
 0.4.0, as 0.10.0 did.
