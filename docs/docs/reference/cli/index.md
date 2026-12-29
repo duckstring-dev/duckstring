@@ -23,7 +23,7 @@ duckstring --install-completion   # enable shell completion
 | [`window`](window.md) | When an Inlet can produce new data. |
 | [`control`](control.md) | Wake, force, rebuild, repair, sleep, kill, clear, reset, wipe and retry budgets, for one Pond or many. |
 | [`data`](data.md#data) | List, expose and delete tables and Objects, and their lineage. |
-| [`pond`](pond.md) | Scaffold, test locally, deploy, promote and remove Ponds. |
+| [`pond`](pond.md) | Scaffold, test locally, deploy, pull, promote and remove Ponds. |
 | [`catchment`](catchment.md) | Create, register, start and manage Catchments; ducts between them. |
 | [`duck`](duck.md) | Per-Pond compute and Duck pools. |
 | [`spout`](spout.md) | Deliver tables to external systems. |
