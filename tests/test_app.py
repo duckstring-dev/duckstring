@@ -198,7 +198,7 @@ def test_an_idle_instance_stops_and_the_next_request_starts_another(catchment_cl
     supervisor = client.app.state.app_supervisor
     inst = supervisor._instances["dash@1"][0]
     inst.last_used -= 3600  # longer ago than the default idle timeout
-    supervisor.reconcile()
+    _reconcile_until_stopped(supervisor, inst)
     assert inst.proc.poll() is not None and "dash@1" not in supervisor._instances
     assert client.get("/apps/dash/v1/hello").status_code == 200
     instances = client.get("/api/ponds/dash/app/instances").json()["instances"]
@@ -222,7 +222,7 @@ def test_an_instance_spills_under_the_runtime_and_its_spill_goes_when_it_stops(c
     assert spill == root / "ponds" / "dash" / "m1" / "app" / "spill" / str(inst.id) and spill.is_dir()
     assert sorted(p.name for p in old.iterdir()) == ["notes.txt"]  # DuckDB's files swept, the App's kept
     inst.last_used -= 3600
-    supervisor.reconcile()
+    _reconcile_until_stopped(supervisor, inst)
     assert inst.proc.poll() is not None and not spill.exists()
 
 
@@ -230,9 +230,11 @@ def test_a_redeploy_replaces_the_instance(catchment_client):
     client = catchment_client
     _deploy_pipeline(client)
     assert client.get("/apps/dash/v1/hello").status_code == 200
+    supervisor = client.app.state.app_supervisor
+    inst = supervisor._instances["dash@1"][0]
     toml = _app_toml().replace('version = "1.0.0"\ntype', 'version = "1.1.0"\ntype')
     assert _deploy(client, "dash", {"pond.toml": toml, "main.py": _APP_PY}, version="1.1.0").status_code == 200
-    client.app.state.app_supervisor.reconcile()
+    _reconcile_until_stopped(supervisor, inst)
     instances = client.get("/api/ponds/dash/app/instances").json()["instances"]
     assert instances[0]["stop_reason"] == "redeploy"
     assert client.get("/apps/dash/v1/hello").status_code == 200
@@ -255,7 +257,7 @@ def test_an_app_redeploys_its_running_version_in_place(catchment_client):
     supervisor = client.app.state.app_supervisor
     inst = supervisor._instances["dash@1"][0]
     inst.deployed_at = "an earlier deploy"
-    supervisor.reconcile()
+    _reconcile_until_stopped(supervisor, inst)
     assert inst.proc.poll() is not None and "dash@1" not in supervisor._instances
 
 
@@ -337,6 +339,19 @@ def _wait_for(predicate, timeout: float = 30.0):
             return value
         time.sleep(0.1)
     raise AssertionError("timed out")
+
+
+def _reconcile_until_stopped(supervisor, inst):
+    """A reconcile that should stop ``inst``. The supervisor's own loop runs one every second, and where that has
+    begun the stop, this one skips the instance: either way, wait for the stop's last act, its record."""
+    supervisor.reconcile()
+
+    def recorded():
+        with supervisor.driver.lock:
+            return supervisor.driver.db.execute(
+                "SELECT stopped_at FROM app_instance WHERE id = ?", (inst.id,)).fetchone()[0]
+
+    _wait_for(recorded)
 
 
 def test_restart_replaces_the_instance_and_reports_it_on_status(catchment_client):
@@ -816,8 +831,9 @@ def test_a_running_app_sets_its_memory_aside_and_the_slots_share_the_rest(tmp_pa
         assert r.status_code == 200, r.text
         assert abs(_size(r.json()["limit"]) - 10**9) < 10**7
         assert driver.app_reserved == {"dash@1": 10**9} and driver._slot_bytes() == 1.5 * 10**9
-        supervisor._instances["dash@1"][0].last_used -= 3600
-        supervisor.reconcile()  # an idle stop gives it back
+        inst = supervisor._instances["dash@1"][0]
+        inst.last_used -= 3600
+        _reconcile_until_stopped(supervisor, inst)  # an idle stop gives it back
         assert driver.app_reserved == {} and driver._slot_bytes() == 2 * 10**9
 
         assert _deploy(client, "dash", {"pond.toml": with_memory("3GB"), "main.py": _APP_PY},
