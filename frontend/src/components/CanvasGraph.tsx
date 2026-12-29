@@ -30,6 +30,7 @@ import {
   demandStripHeight,
   externalApp,
   externalLabel,
+  pondDisplayName,
 } from '@/lib/layout';
 import type { PcbEdgeRoute, PcbPin } from '@/lib/pcb';
 import type { LayoutEdge, LineageHighlight, PondId } from '@/lib/types';
@@ -55,6 +56,7 @@ const APP_STATE_COLOR: Record<string, string> = {
 };
 
 const DRAG_THRESHOLD_PX = 5;
+const TOOLTIP_DELAY_MS = 450;
 const FRICTION_PER_FRAME = 0.94;
 const MIN_VELOCITY = 0.05;
 const GRID_GAP = 24;
@@ -593,6 +595,40 @@ function computePondActionRects(
   return rects;
 }
 
+/** The hover text for a point (in graph coordinates) on a Pond's card, outside its buttons. */
+function pondTooltip(n: CanvasNodeBox, vertical: boolean, wx: number, wy: number): string | null {
+  const st = useLiveStore.getState();
+  const pondId = n.data.pondId as string;
+  const pond = st.ponds[pondId];
+  const view = st.pondViews[pondId];
+  if (!pond || !view) return null;
+  const info = st.pondInfo[pondId];
+
+  const demandLines = (n.data.demandLines as string[] | undefined) ?? [];
+  if (demandLines.length > 0 && wy >= n.y + n.height - demandStripHeight(demandLines.length)) {
+    return demandLines.join('\n');
+  }
+  if (wy < n.y + (vertical ? 34 : POND_LR_TITLE_H)) return pondDisplayName(pond);
+
+  const rippleCount = st.pondRippleIds[pondId]?.length ?? 0;
+  const hasBay = rippleCount > 0 && !pond.isApp && !pond.isDraw && !pond.isSpout && !pond.isCopy;
+  const sidebarWidth = (n.data.sidebarWidth as number | undefined) ?? POND_LR_SIDEBAR_W;
+  if (hasBay && (vertical ? wy > n.y + POND_TB_HEADER_H : wx > n.x + sidebarWidth)) {
+    return st.collapsedPonds[pondId] ? `${rippleCount} ripple${rippleCount === 1 ? '' : 's'} (collapsed)` : null;
+  }
+
+  // The status area: what is wrong first, else what the age means.
+  const pressed = pond.isApp ? info?.app?.instance?.pressed : null;
+  const problems = [info?.error, pressed ? `At max instances: ${pressed}` : null].filter(Boolean);
+  if (problems.length > 0) return problems.join('\n');
+  const bodyHeight = (n.data.bodyHeight as number | undefined) ?? POND_LR_COLLAPSED_H;
+  const onAge = vertical
+    ? wx > n.x + n.width / 2
+    : wy > n.y + POND_LR_TITLE_H + Math.max(40, bodyHeight - POND_LR_TITLE_H) / 2;
+  if (!onAge) return null;
+  return view.endF ? 'Data freshness age' : 'No completed run yet';
+}
+
 /**
  * High-performance HTML5 Canvas 2D graph renderer for Duckstring's PCB DAG view.
  *
@@ -620,6 +656,7 @@ export const CanvasGraph = forwardRef<CanvasGraphHandle, Props>(function CanvasG
   const bgRef = useRef<HTMLDivElement>(null);
   const worldCanvasRef = useRef<HTMLCanvasElement>(null);
   const hiResCanvasRef = useRef<HTMLCanvasElement>(null);
+  const tooltipRef = useRef<HTMLDivElement>(null);
 
   const propsRef = useRef({ nodes, edges, vertical, highlight, onPaneClick, onPondContextMenu });
   propsRef.current = { nodes, edges, vertical, highlight, onPaneClick, onPondContextMenu };
@@ -843,12 +880,7 @@ export const CanvasGraph = forwardRef<CanvasGraphHandle, Props>(function CanvasG
       const isIdle = app ? app === 'idle' && view.status !== 'blocked' : view.status === 'idle';
       const boundary = pond.isDraw || pond.isSpout || !!pond.isCopy;
 
-      const copyParts = pond.isCopy ? pond.name.split(':') : null;
-      const displayName = pond.isSpout
-        ? pond.name.split('#').slice(1).join('#') || pond.name
-        : copyParts && copyParts.length >= 3
-          ? `${copyParts.slice(2).join(':')} → ${copyParts[1]}`
-          : pond.name;
+      const displayName = pondDisplayName(pond);
 
       const badge = pond.isPuddle
         ? { label: 'PUDDLE', color: '#94a3b8' }
@@ -1806,6 +1838,42 @@ export const CanvasGraph = forwardRef<CanvasGraphHandle, Props>(function CanvasG
     return null;
   }, []);
 
+  // The hover text under the pointer: a button's label, a full name, an error.
+  const tooltipAt = useCallback((clientX: number, clientY: number, hit: ReturnType<typeof hitTest>): string | null => {
+    const root = rootRef.current;
+    if (!root) return null;
+    const st = useLiveStore.getState();
+    if (hit?.kind === 'openApp') return 'Open App';
+    if (hit?.kind === 'chevron') {
+      const count = st.pondRippleIds[hit.pondId]?.length ?? 0;
+      return st.collapsedPonds[hit.pondId] ? `Expand ${count} ripple${count === 1 ? '' : 's'}` : 'Collapse ripples';
+    }
+    if (hit?.kind === 'table') {
+      const pond = st.ponds[hit.pondId];
+      if (pond && !pond.isApp) return 'View data';
+      const dataState = st.pondInfo[hit.pondId]?.app?.dataState;
+      return dataState && dataState !== 'live' ? `View Records and Media (${dataState})` : 'View Records and Media';
+    }
+    if (hit?.kind === 'ripple') return st.ripples[hit.rippleId]?.name ?? null;
+
+    const rect = root.getBoundingClientRect();
+    const { x, y, zoom } = cam.current;
+    const wx = (clientX - rect.left - x) / zoom;
+    const wy = (clientY - rect.top - y) / zoom;
+    const { nodes: curNodes, vertical: isVert } = propsRef.current;
+    for (let i = curNodes.length - 1; i >= 0; i--) {
+      const n = curNodes[i];
+      if (wx < n.x || wx > n.x + n.width || wy < n.y || wy > n.y + n.height) continue;
+      if (n.type === 'pond') return pondTooltip(n, isVert, wx, wy);
+      if (n.type === 'remotePond') return n.data.name as string;
+      if (n.type === 'external') {
+        const app = externalApp(n.data.external as string);
+        return app ? `${app.name} v${app.major}'s Records and Media` : externalLabel(n.data.external as string);
+      }
+    }
+    return null;
+  }, []);
+
   // Pointer, touch-pinch, inertia, click, double-click, hover, and contextmenu handlers.
   useEffect(() => {
     const root = rootRef.current;
@@ -1827,6 +1895,35 @@ export const CanvasGraph = forwardRef<CanvasGraphHandle, Props>(function CanvasG
     let pinchStartZoom = 1;
     let pinchWorldX = 0;
     let pinchWorldY = 0;
+
+    let tipText: string | null = null;
+    let tipTimer: ReturnType<typeof setTimeout> | null = null;
+    let tipX = 0;
+    let tipY = 0;
+
+    const showTooltip = () => {
+      const el = tooltipRef.current;
+      if (!el || !tipText) return;
+      const rect = root.getBoundingClientRect();
+      el.textContent = tipText;
+      el.style.display = 'block';
+      // Below the pointer, or above it where there is no room; always inside the canvas.
+      const px = tipX - rect.left;
+      const py = tipY - rect.top;
+      const top = py + 18 + el.offsetHeight + 6 > rect.height ? py - 10 - el.offsetHeight : py + 18;
+      el.style.left = `${Math.max(6, Math.min(px + 8, rect.width - el.offsetWidth - 6))}px`;
+      el.style.top = `${Math.max(6, top)}px`;
+    };
+
+    const setTooltip = (text: string | null, clientX = 0, clientY = 0) => {
+      tipX = clientX;
+      tipY = clientY;
+      if (text === tipText) return;
+      tipText = text;
+      if (tipTimer) clearTimeout(tipTimer);
+      tipTimer = text ? setTimeout(showTooltip, TOOLTIP_DELAY_MS) : null;
+      if (tooltipRef.current) tooltipRef.current.style.display = 'none';
+    };
 
     const isOverlayTarget = (target: EventTarget | null) =>
       target instanceof Element && !!target.closest('[data-canvas-overlay="true"]');
@@ -1894,6 +1991,7 @@ export const CanvasGraph = forwardRef<CanvasGraphHandle, Props>(function CanvasG
     };
 
     const onPointerDown = (e: PointerEvent) => {
+      setTooltip(null);
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       if (isOverlayTarget(e.target)) return;
 
@@ -1918,9 +2016,13 @@ export const CanvasGraph = forwardRef<CanvasGraphHandle, Props>(function CanvasG
 
     const onPointerMove = (e: PointerEvent) => {
       if (!pointers.has(e.pointerId)) {
-        // Desktop mouse hover: cursor + Pond lineage preview
-        if (e.pointerType === 'mouse' && !dragging && !pinching && !isOverlayTarget(e.target)) {
+        // Desktop mouse hover: cursor, tooltip and Pond lineage preview. The listener is the window's, so a
+        // pointer over something outside the canvas (the Sidebar, a dialog) is not a hover.
+        const onCanvas = e.target instanceof Node && root.contains(e.target) && !isOverlayTarget(e.target);
+        if (e.pointerType !== 'mouse' || !onCanvas) setTooltip(null);
+        else if (!dragging && !pinching) {
           const hit = hitTest(e.clientX, e.clientY, false);
+          setTooltip(tooltipAt(e.clientX, e.clientY, hit), e.clientX, e.clientY);
           root.style.cursor = hit ? 'pointer' : 'grab';
           const st = useLiveStore.getState();
           const nextHover = !hit
@@ -2071,6 +2173,7 @@ export const CanvasGraph = forwardRef<CanvasGraphHandle, Props>(function CanvasG
     const onWheel = (e: WheelEvent) => {
       if (isOverlayTarget(e.target)) return;
       e.preventDefault();
+      setTooltip(null);
       stopAnimations();
       isGesturingRef.current = true;
       const rect = root.getBoundingClientRect();
@@ -2107,6 +2210,7 @@ export const CanvasGraph = forwardRef<CanvasGraphHandle, Props>(function CanvasG
     };
 
     const onPointerLeave = () => {
+      setTooltip(null);
       if (localHoverPondRef.current) {
         const prev = localHoverPondRef.current;
         localHoverPondRef.current = null;
@@ -2137,11 +2241,12 @@ export const CanvasGraph = forwardRef<CanvasGraphHandle, Props>(function CanvasG
       root.removeEventListener('wheel', onWheel);
       root.removeEventListener('contextmenu', onContextMenu);
       root.removeEventListener('gesturestart', onGestureStart);
+      setTooltip(null);
       stopAnimations();
       if (rafId.current != null) cancelAnimationFrame(rafId.current);
       if (wheelSettleTimer.current) clearTimeout(wheelSettleTimer.current);
     };
-  }, [applyCameraNow, bakeWorldCanvas, hitTest, maxZoom, minZoom, scheduleCamera, stopAnimations, syncSettledCrispness]);
+  }, [applyCameraNow, bakeWorldCanvas, hitTest, maxZoom, minZoom, scheduleCamera, stopAnimations, syncSettledCrispness, tooltipAt]);
 
   const ctrlBtn: React.CSSProperties = {
     width: 28,
@@ -2206,6 +2311,29 @@ export const CanvasGraph = forwardRef<CanvasGraphHandle, Props>(function CanvasG
           display: 'none',
           pointerEvents: 'none',
           willChange: 'transform',
+        }}
+      />
+
+      <div
+        ref={tooltipRef}
+        role="tooltip"
+        style={{
+          position: 'absolute',
+          display: 'none',
+          zIndex: 30,
+          width: 'max-content',
+          maxWidth: 'min(380px, calc(100% - 12px))',
+          maxHeight: 200,
+          overflow: 'hidden',
+          padding: '5px 8px',
+          borderRadius: 6,
+          border: '1px solid rgba(203, 213, 225, 0.25)',
+          background: '#1c2433',
+          color: '#e2e8f0',
+          font: `400 11.5px/1.4 ${SANS}`,
+          whiteSpace: 'pre-wrap',
+          overflowWrap: 'anywhere',
+          pointerEvents: 'none',
         }}
       />
 

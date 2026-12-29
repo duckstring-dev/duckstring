@@ -52,7 +52,7 @@ export function externalApp(ext: string): { name: string; major: number } | null
   return m ? { name: m[1], major: Number(m[2]) } : null;
 }
 
-function pondDisplayName(p: Pond): string {
+export function pondDisplayName(p: Pond): string {
   if (p.isSpout) return p.name.split('#').slice(1).join('#') || p.name;
   if (p.isCopy) {
     const parts = p.name.split(':');
