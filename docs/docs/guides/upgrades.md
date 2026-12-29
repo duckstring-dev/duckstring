@@ -33,6 +33,8 @@ duckstring pond deploy
 
 The new version replaces `1.0.0` on the major version 1 line. Its next run publishes the extra column, and `reports`, which pins `sales = "1.0.0"`, reads it without noticing. Refreshes, windows, Spouts and alerts on the line are kept.
 
+If you don't have the Pond's project to hand, [`duckstring pond pull sales`](../reference/cli/pond.md#pull) downloads the code of the version running on the Catchment into `./sales`, ready to change and deploy.
+
 ## What happens with a breaking change deployed as compatible
 
 Suppose `sales` 1.2.0 renames `revenue` to `gross_revenue`. Every successful run records the line's output schema, and each new run is checked against it before publishing. Dropping `revenue` fails the check, so the run fails without publishing:
@@ -109,7 +111,7 @@ A `[sources]` pin also sets a minimum version. If `reports` starts using the `ch
 
 Both are rejected at deploy time with a message naming the conflict.
 
-Rolling back within a major version is otherwise allowed: deploy the older version and it replaces the current one.
+Rolling back within a major version is otherwise allowed: deploy the older version and it replaces the current one. `duckstring pond pull sales --version 1.0.0` gets its code back from the Catchment if you need it.
 
 ## Commands and Refreshes across majors
 
