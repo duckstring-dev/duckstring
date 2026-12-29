@@ -16,16 +16,8 @@ body {
   height: 100dvh;
 }
 
-/* Direct-DOM pan/zoom canvas: disable hit-testing on cards and pause animations
-   while actively dragging or pinching so panning stays compositor-only on phones. */
 .ds-canvas {
   cursor: grab;
-}
-.ds-canvas[data-panning="true"] {
-  cursor: grabbing;
-}
-.ds-canvas[data-panning="true"] .ds-nodes-layer {
-  pointer-events: none !important;
 }
 
 .ds-ctrl-btn:hover {

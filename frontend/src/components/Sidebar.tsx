@@ -11,7 +11,7 @@ import type { Pond, PondInfo, PondRun } from '@/lib/types';
 import { AlertChannelForm, ChannelRow } from './AlertsMenu';
 import { DbtIcon } from './DbtIcon';
 import { DuckSection } from './DuckSection';
-import { OpenIcon, TableIcon } from './PondNode';
+import { OpenIcon, TableIcon } from './icons';
 import { clock } from './RunHistory';
 import { TraceChart } from './TraceChart';
 import { ResourceChart, type CatchmentResourceMode, type PondResourceMode } from './ResourceChart';

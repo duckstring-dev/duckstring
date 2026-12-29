@@ -32,8 +32,7 @@ import {
   externalLabel,
 } from '@/lib/layout';
 import type { PcbEdgeRoute, PcbPin } from '@/lib/pcb';
-import type { LineageHighlight } from './CanvasContext';
-import type { PondId } from '@/lib/types';
+import type { LayoutEdge, LineageHighlight, PondId } from '@/lib/types';
 
 export const PCB_BG = '#07090c';
 const PCB_GRID = '#1d2633';
@@ -87,14 +86,6 @@ export interface CanvasNodeBox {
   data: Record<string, unknown>;
 }
 
-export interface CanvasRawEdge {
-  id: string;
-  source: string;
-  target: string;
-  type?: string;
-  data?: Record<string, unknown>;
-}
-
 export interface FitViewOptions {
   nodeIds?: string[];
   padding?: number;
@@ -110,7 +101,7 @@ export interface CanvasGraphHandle {
 
 interface Props {
   nodes: CanvasNodeBox[];
-  edges: CanvasRawEdge[];
+  edges: LayoutEdge[];
   vertical: boolean;
   highlight: LineageHighlight | null;
   onPaneClick: () => void;
@@ -255,7 +246,7 @@ function appendRouteToBucket(b: EdgePathBucket, route: PcbEdgeRoute, viaRadius: 
 
 function buildVectors(
   nodes: CanvasNodeBox[],
-  edges: CanvasRawEdge[],
+  edges: LayoutEdge[],
   vertical: boolean,
   highlight: LineageHighlight | null,
 ): BuiltVectors {
@@ -818,7 +809,7 @@ export const CanvasGraph = forwardRef<CanvasGraphHandle, Props>(function CanvasG
         continue;
       }
 
-      // ─── PondNode ───
+      // ─── Pond ───
       const pondId = n.data.pondId as string;
       const pond = st.ponds[pondId];
       const view = st.pondViews[pondId];

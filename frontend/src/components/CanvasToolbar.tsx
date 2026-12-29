@@ -7,7 +7,7 @@ import { useSmoothNow } from '@/lib/clock';
 import { computePipelines, type PipelineGroup } from '@/lib/pipelines';
 import { formatSlots, slotsWord } from '@/lib/resources';
 import type { NodeView, Pond, PondId, PondInfo, PondRun } from '@/lib/types';
-import { TableIcon } from './PondNode';
+import { TableIcon } from './icons';
 
 const SANS = "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 const MONO = "ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace";

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computePcbLayout, POND_PCB_CONFIG } from './pcb';
+import { computePcbLayout, POND_PCB_CONFIG, type PcbEdgeRoute } from './pcb';
 import { computeLayout } from './layout';
 import type { Pond, Ripple } from './types';
 
@@ -100,6 +100,6 @@ describe('computePcbLayout', () => {
     expect(inPins).toHaveLength(2);
     const rippleEdges = layout.edges.filter((e) => e.type === 'rippleEdge');
     expect(rippleEdges).toHaveLength(2);
-    expect(rippleEdges.map((e) => e.targetHandle).sort()).toEqual(['in-0', 'in-1']);
+    expect(rippleEdges.map((e) => (e.data?.route as PcbEdgeRoute).targetHandle).sort()).toEqual(['in-0', 'in-1']);
   });
 });

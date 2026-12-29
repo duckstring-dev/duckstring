@@ -4,7 +4,7 @@ import { useSyncExternalStore } from 'react';
 import { formatAge } from './store';
 
 // Lightweight isolated clock so relative timestamps ("12s", "04m") stay live without
-// re-rendering DagCanvas, PondNode, or RippleNode every second.
+// re-rendering what shows them every second.
 let currentNow = Date.now();
 const smoothListeners = new Set<() => void>();
 const fastListeners = new Set<() => void>();

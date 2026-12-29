@@ -1,5 +1,4 @@
-import type { Node, Edge } from '@xyflow/react';
-import type { PondId, RippleId, Pond, Ripple, ViewPayload } from './types';
+import type { PondId, RippleId, Pond, Ripple, ViewPayload, LayoutNode, LayoutEdge } from './types';
 import { computeRemote, assembleRemote } from './lineage';
 import {
   computePcbLayout,
@@ -103,8 +102,8 @@ function demandStripWidth(lines: string[]): number {
 }
 
 interface LayoutResult {
-  nodes: Node[];
-  edges: Edge[];
+  nodes: LayoutNode[];
+  edges: LayoutEdge[];
 }
 
 export interface ContentFloors {
@@ -346,9 +345,9 @@ export function computeLayout(
 
   const pcb = computePcbLayout(pcbNodes, pcbEdges, { ...POND_PCB_CONFIG, direction });
 
-  // Step 3: assemble React Flow nodes and PCB trace edges.
-  const nodes: Node[] = [];
-  const edges: Edge[] = [];
+  // Step 3: assemble the canvas's nodes and PCB trace edges.
+  const nodes: LayoutNode[] = [];
+  const edges: LayoutEdge[] = [];
 
   for (const pond of pondList) {
     const nl = pcb.nodes[pond.id];
@@ -396,8 +395,6 @@ export function computeLayout(
             inPins: rn.inPins,
             outPins: rn.outPins,
           },
-          extent: 'parent',
-          draggable: false,
           style: { width: rn.width, height: rn.height },
         });
       }
@@ -407,11 +404,8 @@ export function computeLayout(
         edges.push({
           id: re.id,
           source: re.source,
-          sourceHandle: re.sourceHandle,
           target: re.target,
-          targetHandle: re.targetHandle,
           type: 'rippleEdge',
-          zIndex: re.underpassCount > 0 ? 1 : 2,
           data: {
             sourceRippleId: re.source,
             sinkRippleId: re.target,
@@ -434,7 +428,6 @@ export function computeLayout(
       position: { x: nl.x, y: nl.y },
       data: { external: ext, vertical, outPins: nl.outPins },
       style: { width: nl.width, height: nl.height },
-      draggable: false,
     });
   }
 
@@ -444,11 +437,8 @@ export function computeLayout(
       edges.push({
         id: er.id,
         source: er.source,
-        sourceHandle: er.sourceHandle,
         target: er.target,
-        targetHandle: er.targetHandle,
         type: 'pondEdge',
-        zIndex: er.underpassCount > 0 ? 1 : 2,
         data: {
           sourcePondId: er.source,
           sinkPondId: er.target,
@@ -460,11 +450,8 @@ export function computeLayout(
       edges.push({
         id: er.id,
         source: er.source,
-        sourceHandle: er.sourceHandle,
         target: er.target,
-        targetHandle: er.targetHandle,
         type: 'externalEdge',
-        zIndex: er.underpassCount > 0 ? 1 : 2,
         data: {
           sinkPondId: er.target,
           route: er,

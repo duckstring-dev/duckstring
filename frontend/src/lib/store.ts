@@ -248,7 +248,7 @@ interface StatusSlice {
   cloud: CloudGate | null; // the cloud-enable gate (remote data root + AWS creds); null until first /status
   ponds: Record<PondId, Pond>;
   ripples: Record<RippleId, Ripple>;
-  pondRippleIds: Record<PondId, RippleId[]>; // precomputed ripple ids per Pond (O(1) in PondNode)
+  pondRippleIds: Record<PondId, RippleId[]>; // precomputed ripple ids per Pond (O(1) lookups)
   pondViews: Record<PondId, NodeView>;
   rippleViews: Record<RippleId, NodeView>;
   pondInfo: Record<PondId, PondInfo>;

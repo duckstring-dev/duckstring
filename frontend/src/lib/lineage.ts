@@ -1,13 +1,12 @@
 import dagre from '@dagrejs/dagre';
-import type { Node, Edge } from '@xyflow/react';
-import type { ViewPayload, ViewPond } from './types';
+import type { LayoutEdge, LayoutNode, ViewPayload, ViewPond } from './types';
 
 // Builds the upstream-lineage overlay: each upstream Catchment as a labelled container (group) node,
 // its Ponds inside (read-only boxes), with cross-container duct edges into the consumer's Draw nodes.
 // Placement is NOT done here — the boxes are laid out *together with* the local graph by a single
 // dagre pass in computeLayout (each box is a node, the duct edges give it its rank), so a Pond that
 // feeds an upstream box sits on the correct side of it. computeRemote produces the box internals +
-// resolved edges; assembleRemote turns them into React Flow nodes once positions are known.
+// resolved edges; assembleRemote turns them into canvas nodes once positions are known.
 
 const RP_W = 184;
 const RP_H = 52;
@@ -27,7 +26,7 @@ export interface RemoteBox {
   edges: [string, string][]; // intra-Catchment edges, filtered to visible Ponds
 }
 
-// A duct edge resolved to node ids: `rf*` are React Flow node ids (a local Pond, or `cat::pond` in a
+// A duct edge resolved to node ids: `rf*` are canvas node ids (a local Pond, or `cat::pond` in a
 // box); `dagre*` collapse the box side to its container node `cat:{id}` so the global pass can rank
 // boxes against local Ponds.
 export interface RemoteDuctEdge {
@@ -127,16 +126,16 @@ export function computeRemote(
   return { boxes, ductEdges };
 }
 
-// Turn the box internals + duct edges into React Flow nodes/edges, given each box's top-left position
+// Turn the box internals + duct edges into the canvas's nodes and edges, given each box's top-left position
 // (computed by the global dagre pass in computeLayout). Boxes without a position are dropped.
 export function assembleRemote(
   boxes: RemoteBox[],
   ductEdges: RemoteDuctEdge[],
   boxPos: Record<string, { x: number; y: number }>,
   vertical: boolean
-): { nodes: Node[]; edges: Edge[] } {
-  const nodes: Node[] = [];
-  const edges: Edge[] = [];
+): { nodes: LayoutNode[]; edges: LayoutEdge[] } {
+  const nodes: LayoutNode[] = [];
+  const edges: LayoutEdge[] = [];
 
   for (const b of boxes) {
     const pos = boxPos[b.id];
@@ -147,18 +146,14 @@ export function assembleRemote(
       position: pos,
       data: { name: b.name, reachable: b.reachable },
       style: { width: b.w, height: b.h },
-      draggable: false,
-      selectable: false,
     });
     for (const p of b.ponds) {
       nodes.push({
         id: `${b.id}::${p.id}`,
         type: 'remotePond',
         parentId: `cat:${b.id}`,
-        extent: 'parent',
         position: b.pondPos[p.id],
         data: { name: p.name, catchmentId: b.id, pondId: p.id, isDraw: p.is_draw, vertical },
-        draggable: false,
         style: { width: RP_W, height: RP_H },
       });
     }
@@ -167,7 +162,6 @@ export function assembleRemote(
         id: `le:${b.id}:${src}->${snk}`,
         source: `${b.id}::${src}`,
         target: `${b.id}::${snk}`,
-        style: { stroke: '#3f3f46' },
       });
     }
   }
@@ -177,8 +171,6 @@ export function assembleRemote(
       id: de.id,
       source: de.rfSource,
       target: de.rfTarget,
-      animated: true,
-      style: { stroke: '#52525b', strokeDasharray: '4 3' },
     });
   }
 

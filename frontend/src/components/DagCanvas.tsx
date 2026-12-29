@@ -10,7 +10,6 @@ import {
   PCB_BG,
   type CanvasGraphHandle,
   type CanvasNodeBox,
-  type CanvasRawEdge,
 } from './CanvasGraph';
 import { TopBar } from './OptionsMenu';
 import { CanvasToolbar } from './CanvasToolbar';
@@ -118,12 +117,12 @@ export function DagCanvas() {
       }
       return {
         id: n.id,
-        type: n.type ?? 'pond',
+        type: n.type,
         x,
         y,
-        width: Number(n.style?.width ?? 0),
-        height: Number(n.style?.height ?? 0),
-        data: (n.data ?? {}) as Record<string, unknown>,
+        width: n.style.width,
+        height: n.style.height,
+        data: n.data,
       };
     });
   }, [nodes]);
@@ -210,7 +209,7 @@ export function DagCanvas() {
       <CanvasGraph
         ref={graphRef}
         nodes={absNodes}
-        edges={edges as CanvasRawEdge[]}
+        edges={edges}
         vertical={isMobile}
         highlight={highlight}
         onPaneClick={onPaneClick}
