@@ -196,7 +196,7 @@ A Pond without a `pyproject.toml` runs in the Catchment's own environment.
 
 ### DuckDB versions
 
-Duckstring supports DuckDB 1.5 and 2.x. A Pond without its own environment runs on the Catchment's DuckDB, and a Pond with one runs on the version in its lock, so different Ponds can be on different versions. The tables they publish stay readable across both, except a 2.0 `VARIANT` column, which DuckDB 1.5 can't read. DuckDB 2.0 needs Python 3.11 or newer; on Python 3.10, DuckDB stays at 1.5.
+Duckstring supports DuckDB 1.5 and 2.0. Each later release is added once Duckstring has been tested on it. A Pond without its own environment runs on the Catchment's DuckDB, and a Pond with one runs on the version in its lock, so different Ponds can be on different versions. The tables they publish stay readable across both, except a 2.0 `VARIANT` column, which DuckDB 1.5 can't read. DuckDB 2.0 needs Python 3.11 or newer; on Python 3.10, DuckDB stays at 1.5.
 
 DuckDB 2.0 changed how Python reads query results. A query run with `pond.con.execute()` now holds the connection until its rows are read to the end, so `execute(...).fetchone()` followed by another statement fails, and relations from `pond.con.sql()` no longer have `fetchone()`. Read with `fetchall()` instead:
 

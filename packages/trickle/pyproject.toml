@@ -14,8 +14,8 @@ authors = [
 ]
 keywords = ["duckdb", "incremental", "ivm", "dbsp", "z-sets", "materialized views", "cdc"]
 dependencies = [
-  # The range Duckstring tests; CI runs the floor and the latest release.
-  "duckdb>=1.5,<3",
+  # The tested range: CI runs the floor and the latest release in it. Raise the ceiling with Duckstring's.
+  "duckdb>=1.5,<2.1",
   # DuckDB needs pytz to fetch TIMESTAMPTZ values (every epoch stamp) as Python datetimes.
   "pytz",
 ]

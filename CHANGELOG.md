@@ -12,6 +12,8 @@ Notable changes per release. Versions before 0.5.0 are recorded in the git histo
   to about 2 GB and 256 MB on about 4 GB (512 MB from 8 GB, as before). On a 2 GB machine 512 MB was half the memory
   budget and left Apps almost nothing, and on 1 GB it didn't fit, so an App with Records refused to start.
   `catchment records --memory` still sets it.
+- **DuckDB is limited to 1.5 and 2.0** (`duckdb>=1.5,<2.1`, before `<3`): a new DuckDB minor release is added once
+  Duckstring has been tested on it, where before an install could pick it up first.
 
 ## 0.11.0 — 2026-12-22
 

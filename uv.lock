@@ -1316,7 +1316,7 @@ requires-dist = [
     { name = "boto3", marker = "extra == 'dev'", specifier = ">=1.34" },
     { name = "dbt-duckdb", marker = "extra == 'dbt'", specifier = ">=1.9" },
     { name = "dbt-duckdb", marker = "extra == 'dev'", specifier = ">=1.9" },
-    { name = "duckdb", specifier = ">=1.5,<3" },
+    { name = "duckdb", specifier = ">=1.5,<2.1" },
     { name = "duckstring-trickle", editable = "packages/trickle" },
     { name = "fastapi", specifier = ">=0.111" },
     { name = "fsspec", marker = "extra == 'databricks'", specifier = ">=2023.1" },
@@ -1382,7 +1382,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "duckdb", specifier = ">=1.5,<3" },
+    { name = "duckdb", specifier = ">=1.5,<2.1" },
     { name = "pytz" },
     { name = "sqlglot", marker = "extra == 'lineage'", specifier = ">=23" },
 ]
