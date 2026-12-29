@@ -114,13 +114,11 @@ export function TopBar() {
     }}>
       <div
         style={{
-          display: 'flex', alignItems: 'center', gap: 8, background: '#111114ee',
-          border: isMobile ? 'none' : '1px solid rgba(255, 255, 255, 0.1)',
+          display: 'flex', alignItems: 'center', gap: 8, background: '#11151d',
+          border: isMobile ? 'none' : '1px solid rgba(255, 255, 255, 0.12)',
           borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
           borderRadius: isMobile ? 0 : open ? '9px 9px 0 0' : 9,
           padding: '5px 10px 5px 8px', fontSize: 12, color: '#a1a1aa',
-          boxShadow: isMobile ? undefined : '0 4px 16px rgba(0, 0, 0, 0.45)',
-          backdropFilter: 'blur(8px)',
         }}
       >
         <span

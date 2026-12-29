@@ -307,7 +307,7 @@ Once an App line holds data, these settings are fixed. A [move](#moving-them) co
 
 ### Memory and connections
 
-The Catchment's PostgreSQL sets 512 MB aside while it runs, as an App sets aside its memory, and Pond Runs share what's left. Change it with `--memory 1GB`. Its connection limit scales with that memory (one connection per 10 MB, from 50 up to 1000), as does PostgreSQL's per-query memory limit, keeping instances as small as 128 MB within their budget. Each App line's role is also capped to its own connection limit (see [Connections](scaling_apps.md#connections)).
+The Catchment's PostgreSQL sets memory aside while it runs, as an App sets aside its memory, and Pond Runs share what's left. By default that is 128 MB on a machine of up to about 2 GB, 256 MB on about 4 GB and 512 MB from 8 GB. Change it with `--memory 1GB`, for example when an App runs heavy queries or many instances. Its connection limit scales with that memory (one connection per 10 MB, from 50 up to 1000), as does PostgreSQL's per-query memory limit, keeping instances as small as 128 MB within their budget. Each App line's role is also capped to its own connection limit (see [Connections](scaling_apps.md#connections)).
 
 ### Reaching it from other machines
 

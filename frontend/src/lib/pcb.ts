@@ -198,15 +198,6 @@ function slicePolyline(pts: Point[], cumLen: number[], d0: number, d1: number): 
   return out;
 }
 
-export function pointsToSvgPath(pts: Point[]): string {
-  if (pts.length === 0) return '';
-  let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
-  for (let i = 1; i < pts.length; i++) {
-    d += ` L ${pts[i].x.toFixed(1)} ${pts[i].y.toFixed(1)}`;
-  }
-  return d;
-}
-
 export function shiftPcbRoute(route: PcbEdgeRoute, dx: number, dy: number): PcbEdgeRoute {
   const shiftPts = (pts: Point[]) => pts.map((p) => ({ x: p.x + dx, y: p.y + dy }));
   return {
@@ -691,7 +682,7 @@ function layoutComponent(
         vias.push(fullUnder[0], fullUnder[fullUnder.length - 1]);
       }
       // Leave a clean 7px bridge break right underneath each crossing overpass so visual stacking
-      // is physically accurate regardless of React Flow's edge DOM order.
+      // is physically accurate regardless of the order edges are drawn in.
       const cuts = e.crossDists.filter((d) => d > u0 + 1 && d < u1 - 1);
       let segStart = u0;
       for (const dc of cuts) {

@@ -8,7 +8,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from ...keys import pond_key
@@ -429,6 +429,47 @@ class _GitBody(BaseModel):
     force: bool = False
     replace_puddle: bool = False  # see deploy
     edge_retry: bool = False  # see deploy
+
+
+@router.get("/ponds/{name}/source", dependencies=[auth.full])
+def pond_source(name: str, request: Request, major: int | None = None, version: str | None = None) -> Response:
+    """The code a Pond runs, as deployed (`duckstring pond pull`): a zip of the files its deploy included, chosen
+    again by its `.pondignore` (or the defaults), so anything written beside them since stays out. Without
+    ``version``, the version the line runs (the highest major unless ``major`` is given); with it, any version still
+    on the Catchment. A full key only: code can say more than the data does (the secrets it uses, where it reads
+    from). Draws, Spouts, Puddles and copies are made on the Catchment and have no code of their own."""
+    from ...pondignore import deployed_files
+    from .orchestrate import _resolve
+
+    driver, db, root = request.app.state.driver, request.app.state.db, Path(request.app.state.root)
+    if version is None:
+        meta = driver.meta[_resolve(request, name, major, None)]
+        version, source_path = meta["version"], meta["source_path"]
+    else:
+        if major is not None and version.split(".")[0] != str(major):
+            raise HTTPException(status_code=422, detail=f"major {major} conflicts with version {version}")
+        with locked(db):
+            row = first_row(db.execute(
+                "SELECT pv.source_path FROM pond_version pv JOIN pond_name pn ON pn.id = pv.pond_name_id "
+                "WHERE pn.name = ? AND pv.version = ?", (name, version),
+            ))
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"No version {version} of Pond '{name}'")
+        source_path = row[0]
+    if not source_path or not source_path.startswith("ponds/"):
+        raise HTTPException(status_code=404, detail=f"'{name}' has no code of its own: Draws, Spouts, Puddles and "
+                                                    "copies are made on the Catchment")
+    src = root / source_path
+    if not src.is_dir():
+        raise HTTPException(status_code=404, detail=f"Version {version} of '{name}' is no longer on this Catchment")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for rel in deployed_files(src):
+            zf.write(src / rel, rel.as_posix())
+    return Response(buf.getvalue(), media_type="application/zip", headers={
+        "content-disposition": f'attachment; filename="{name}-{version}.zip"',
+        "x-duckstring-version": version,
+    })
 
 
 @router.post("/deploy", dependencies=[auth.full])

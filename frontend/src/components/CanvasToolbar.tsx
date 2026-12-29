@@ -7,7 +7,7 @@ import { useSmoothNow } from '@/lib/clock';
 import { computePipelines, type PipelineGroup } from '@/lib/pipelines';
 import { formatSlots, slotsWord } from '@/lib/resources';
 import type { NodeView, Pond, PondId, PondInfo, PondRun } from '@/lib/types';
-import { TableIcon } from './PondNode';
+import { TableIcon } from './icons';
 
 const SANS = "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 const MONO = "ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace";
@@ -667,14 +667,12 @@ export function CanvasToolbar({ mobile = false }: { mobile?: boolean }) {
     height: 30,
     padding: '0 10px',
     borderRadius: 7,
-    background: '#111114ee',
-    border: '1px solid rgba(255, 255, 255, 0.1)',
+    background: '#11151d',
+    border: '1px solid rgba(255, 255, 255, 0.12)',
     color: '#e4e4e7',
     fontSize: 12,
     fontFamily: SANS,
     cursor: 'pointer',
-    boxShadow: '0 4px 16px rgba(0, 0, 0, 0.4)',
-    backdropFilter: 'blur(8px)',
     whiteSpace: 'nowrap',
   };
 

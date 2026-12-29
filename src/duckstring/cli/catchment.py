@@ -495,7 +495,8 @@ def records(
     use: Optional[str] = typer.Option(
         None, "--use", help="Where Records live: managed (a PostgreSQL the Catchment runs) or a postgres:// URI "
                             "(credentials as ${secret:NAME} or ${env:NAME})."),
-    memory: Optional[str] = typer.Option(None, "--memory", help="A managed PostgreSQL's memory, such as 1GB."),
+    memory: Optional[str] = typer.Option(None, "--memory", help="A managed PostgreSQL's memory, such as 1GB "
+                                            "(default by the machine: 128 MB up to 2 GB, 512 MB from 8 GB)."),
     listen: Optional[str] = typer.Option(
         None, "--listen", help="A managed PostgreSQL's listen address (127.0.0.1 unless something on another "
                                "machine needs it; beyond this machine connections must use TLS)."),

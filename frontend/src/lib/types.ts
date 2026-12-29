@@ -231,3 +231,27 @@ export interface WindowRow {
   validDays: string | null;
   untilTime: string | null;
 }
+
+/** The Ponds and Pond edges of a lineage, which the canvas lights up. */
+export interface LineageHighlight {
+  nodes: Set<PondId>;
+  edges: Set<string>;
+}
+
+/** A box the layout placed; a child's position is relative to its parent's. */
+export interface LayoutNode {
+  id: string;
+  type: string;
+  parentId?: string;
+  position: { x: number; y: number };
+  style: { width: number; height: number };
+  data: Record<string, unknown>;
+}
+
+export interface LayoutEdge {
+  id: string;
+  source: string;
+  target: string;
+  type?: string;
+  data?: Record<string, unknown>;
+}

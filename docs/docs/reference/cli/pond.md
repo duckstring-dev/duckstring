@@ -1,12 +1,12 @@
 ---
 title: duckstring pond
-description: Scaffold, test locally, deploy, promote and remove Ponds.
+description: Scaffold, test locally, deploy, pull, promote and remove Ponds.
 sidebar_label: pond
 ---
 
 # duckstring pond
 
-Commands for Pond projects. `init`, `hydrate`, `run`, `check`, `deploy` and `pond puddle` act on the Pond project in the current directory; `remove` and `promote` act on a deployed Pond.
+Commands for Pond projects. `init`, `hydrate`, `run`, `check`, `deploy` and `pond puddle` act on the Pond project in the current directory; `pull`, `remove` and `promote` act on a deployed Pond.
 
 ## `init`
 
@@ -168,6 +168,29 @@ node_modules/
 ```
 
 A `.pondignore` replaces the defaults entirely, so keep the lines you still want. `pond init` writes one containing them. The same rules apply to a `--git` deploy, where the Catchment also removes the repository's `.git` directory from its copy.
+
+## `pull`
+
+```bash
+duckstring pond pull [POND] [-c NAME] [-m N] [-v VERSION] [--path DIR] [--all] [--force]
+```
+
+Downloads a deployed Pond's code as a project to work on, with none of its data. You get what its deploy uploaded: `pond.toml`, the code, and `pyproject.toml` and `uv.lock` if it has them. Files [`.pondignore`](#pondignore) left out were never on the Catchment, so they don't come back. To change the Pond, bump its version in `pond.toml` and [`deploy`](#deploy) from the folder.
+
+`POND` is a name or `name@major`. By default you get the version its major line runs; `--version` picks any version still on the Catchment. [`remove --wipe`](#remove) deletes a line's deployed code, after which there is nothing to pull.
+
+`--all` pulls every deployed Pond, each into a folder named after it, or `name_vN` for each major line of a Pond deployed in more than one. Draws, Spouts and Puddles have no code of their own and are skipped.
+
+Pulling needs a full key: a Pond's code can say more than its data does.
+
+| Option | Description |
+|---|---|
+| `--catchment`, `-c` | Catchment to pull from. |
+| `--major`, `-m` | The major line. Defaults to the highest deployed. |
+| `--version`, `-v` | A version still on the Catchment. Defaults to the one the line runs. |
+| `--path` | Where to write it. Defaults to `./POND`, or with `--all`, the current directory. |
+| `--all` | Pull every deployed Pond. |
+| `--force` | Write into a folder that isn't empty. Files the Pond has are written over; other files are kept. |
 
 ## `remove`
 

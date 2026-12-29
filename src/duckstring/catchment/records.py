@@ -51,15 +51,33 @@ ADMIN = "duckstring"
 READER = "duckstring_reader"  # NOLOGIN: SELECT on every line's schema
 PONDS = "duckstring_ponds"    # LOGIN, a READER: Ponds, the viewer and the query surface read with it
 SPOUTS = "duckstring_spouts"  # LOGIN: owns the schemas Spouts deliver Pond output into (egress/records.py)
-DEFAULT_MEMORY = 512 * 2**20
+DEFAULT_MEMORY = 512 * 2**20  # from a machine of about 8 GB up; less on a smaller one (default_memory)
 MAX_CONNECTIONS = 50  # the fewest a managed PostgreSQL allows; more with more memory (max_connections_for)
 CONNECTION_MEMORY = 10 * 2**20  # what a connection may take, idle overhead and a query's work_mem
+
+
+def default_memory(physical: int | None = None) -> int:
+    """A managed PostgreSQL's memory when ``records_memory`` isn't set, by the machine's memory (or its container's
+    limit): 128 MB up to about 2 GB, 256 MB on about 4 GB, ``DEFAULT_MEMORY`` from about 8 GB. It is set aside
+    from the Apps' half of the memory budget, which 512 MB overflowed on 1 GB (an App with Records refused to start)
+    and nearly filled on 2 GB, where the whole budget is about 1.1 GB. PostgreSQL 18 measured 46 MB idle and 48 MB
+    under a light load at 128 MB (2026-12-09). The thresholds sit between the nominal sizes, since a machine reports
+    a little less or more than it is sold as."""
+    if physical is None:
+        from .driver import _physical_memory
+
+        physical = _physical_memory()
+    if physical < 3 * 10**9:
+        return 128 * 2**20
+    if physical < 6 * 10**9:
+        return 256 * 2**20
+    return DEFAULT_MEMORY
 
 
 def memory_settings(memory: int) -> dict[str, int]:
     """A managed PostgreSQL's memory settings, in bytes, for the memory set aside for it (lean-catchment part 5): a
     quarter for ``shared_buffers``, and ``work_mem`` sized so every allowed connection can run a query with two
-    sorts or hashes in what remains (at most 64 MB; about 4 MB from the default 512 MB up, 1 MB at 128 MB, where a
+    sorts or hashes in what remains (at most 64 MB; about 4 MB from 512 MB up, 1 MB at 128 MB, where a
     fixed 4 MB could have asked for 200 MB)."""
     shared = max(16 * 2**20, memory // 4)
     work = (memory - shared) // (2 * max_connections_for(memory))
@@ -424,7 +442,7 @@ class Records:
     @property
     def memory(self) -> int:
         value = self._setting(MEMORY_SETTING)
-        return int(value) if value else DEFAULT_MEMORY
+        return int(value) if value else default_memory()
 
     @property
     def listen(self) -> str:
