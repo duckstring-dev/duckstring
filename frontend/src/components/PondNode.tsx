@@ -1,7 +1,6 @@
 'use client';
 
 import { memo, useState } from 'react';
-import { Handle, Position, type NodeProps } from '@xyflow/react';
 import {
   useLiveStore,
   appState,
@@ -9,7 +8,6 @@ import {
   STATE_COLORS,
   THEME_AMBER,
   THEME_BRAND,
-  THEME_DANGER,
   THEME_DEMAND,
 } from '@/lib/store';
 import { openApp } from '@/lib/api';
@@ -22,7 +20,6 @@ import {
   STRIP_PAD,
   demandStripHeight,
 } from '@/lib/layout';
-import type { PcbPin } from '@/lib/pcb';
 import { FreshnessAge } from '@/lib/clock';
 import { DbtIcon } from './DbtIcon';
 import { useCanvasContext } from './CanvasContext';
@@ -72,7 +69,7 @@ function ChevronIcon({ dir, size = 13 }: { dir: 'right' | 'left' | 'down' | 'up'
       strokeWidth="2"
       strokeLinecap="round"
       strokeLinejoin="round"
-      style={{ transform: `rotate(${rot}deg)`, transition: 'transform 140ms ease' }}
+      style={{ transform: `rotate(${rot}deg)` }}
     >
       <path d="M6 3.5L10.5 8L6 12.5" />
     </svg>
@@ -87,8 +84,8 @@ const APP_STATE_COLOR: Record<string, string> = {
   killed: STATE_COLORS.killed,
 };
 
-// Per-Ripple status indicator circles inside the collapsed Ripple bay.
-// Fills vertically first (then wraps right) in LR mode, and horizontally first (then wraps down) in TB mode.
+// Per-Ripple status indicator circles inside the collapsed Ripple bay, drawn in one compact SVG.
+// Fills vertically first (4 per column, then wraps right) in LR mode, and horizontally first (10 per row) in TB mode.
 const RippleDots = memo(function RippleDots({
   rippleIds,
   orientation,
@@ -106,43 +103,50 @@ const RippleDots = memo(function RippleDots({
   );
   const colors = dots ? dots.split(',') : [];
   if (colors.length === 0) return null;
-  const maxShown = orientation === 'vertical' ? 16 : 20;
+
+  const vertical = orientation === 'vertical';
+  const maxShown = vertical ? 16 : 20;
   const shown = colors.slice(0, maxShown);
   const extra = colors.length - shown.length;
+
+  const r = 4.25;
+  const step = 16;
+  const perLine = vertical ? 4 : 10;
+  const cols = vertical ? Math.ceil(shown.length / perLine) : Math.min(shown.length, perLine);
+  const rows = vertical ? Math.min(shown.length, perLine) : Math.ceil(shown.length / perLine);
+  const svgW = (cols - 1) * step + 10;
+  const svgH = (rows - 1) * step + 10;
 
   return (
     <div
       title={`${colors.length} ripple${colors.length === 1 ? '' : 's'} (collapsed)`}
       style={{
         display: 'flex',
-        flexDirection: orientation === 'vertical' ? 'column' : 'row',
-        flexWrap: 'wrap',
-        alignContent: orientation === 'vertical' ? 'flex-start' : 'center',
-        justifyContent: orientation === 'vertical' ? 'flex-start' : 'center',
         alignItems: 'center',
-        gap: 7,
-        height: orientation === 'vertical' ? '100%' : undefined,
-        width: orientation === 'horizontal' ? '100%' : undefined,
+        justifyContent: vertical ? 'flex-start' : 'center',
+        gap: 6,
+        height: vertical ? '100%' : undefined,
+        width: !vertical ? '100%' : undefined,
       }}
     >
-      {shown.map((c, i) => {
-        const isIdleDot = c === STATE_COLORS.idle;
-        return (
-          <span
-            key={i}
-            style={{
-              width: 9,
-              height: 9,
-              borderRadius: '50%',
-              background: isIdleDot ? '#273244' : c,
-              border: `1.5px solid ${isIdleDot ? '#64748b' : c}`,
-              boxSizing: 'border-box',
-              boxShadow: c === THEME_BRAND ? `0 0 6px ${THEME_BRAND}` : undefined,
-              flexShrink: 0,
-            }}
-          />
-        );
-      })}
+      <svg width={svgW} height={svgH} viewBox={`0 0 ${svgW} ${svgH}`} style={{ display: 'block', flexShrink: 0 }}>
+        {shown.map((c, i) => {
+          const isIdleDot = c === STATE_COLORS.idle;
+          const col = vertical ? Math.floor(i / perLine) : i % perLine;
+          const row = vertical ? i % perLine : Math.floor(i / perLine);
+          return (
+            <circle
+              key={i}
+              cx={5 + col * step}
+              cy={5 + row * step}
+              r={r}
+              fill={isIdleDot ? '#273244' : c}
+              stroke={isIdleDot ? '#64748b' : c}
+              strokeWidth={1.5}
+            />
+          );
+        })}
+      </svg>
       {extra > 0 && (
         <span style={{ fontSize: 9.5, color: '#64748b', fontFamily: MONO }}>+{extra}</span>
       )}
@@ -164,127 +168,24 @@ const actionBtn: React.CSSProperties = {
   cursor: 'pointer',
   lineHeight: 0,
   flexShrink: 0,
-  transition: 'color 120ms ease, border-color 120ms ease, background 120ms ease',
 };
 
-const flushHandle: React.CSSProperties = {
-  width: 6,
-  height: 6,
-  opacity: 0,
-  border: 'none',
-  pointerEvents: 'none',
-};
-
-const EMPTY_PINS: PcbPin[] = [];
-
-export function PcbPinPads({
-  inPins,
-  outPins,
-  vertical,
-  rimColor = '#5a7186',
-  compact = false,
-}: {
-  inPins?: PcbPin[];
-  outPins?: PcbPin[];
-  vertical?: boolean;
-  rimColor?: string;
-  compact?: boolean;
-}) {
-  const ins = inPins ?? EMPTY_PINS;
-  const outs = outPins ?? EMPTY_PINS;
-  const size = compact ? 7 : 9;
-  const half = size / 2;
-
-  const padBase: React.CSSProperties = {
-    position: 'absolute',
-    width: size,
-    height: size,
-    borderRadius: '50%',
-    background: '#101620',
-    border: `${compact ? 1.6 : 1.9}px solid ${rimColor}`,
-    boxSizing: 'border-box',
-    pointerEvents: 'none',
-    zIndex: 5,
-    transition: 'border-color 140ms ease',
-  };
-
-  return (
-    <>
-      <div style={{ position: 'absolute', inset: -1, pointerEvents: 'none' }}>
-        {ins.map((pin) => (
-          <span
-            key={`pad-${pin.id}`}
-            style={
-              vertical
-                ? { ...padBase, top: -half, left: pin.offset - half }
-                : { ...padBase, left: -half, top: pin.offset - half }
-            }
-          />
-        ))}
-        {outs.map((pin) => (
-          <span
-            key={`pad-${pin.id}`}
-            style={
-              vertical
-                ? { ...padBase, bottom: -half, left: pin.offset - half }
-                : { ...padBase, right: -half, top: pin.offset - half }
-            }
-          />
-        ))}
-      </div>
-      {ins.length > 0 ? (
-        ins.map((pin) => (
-          <Handle
-            key={pin.id}
-            id={pin.id}
-            type="target"
-            position={vertical ? Position.Top : Position.Left}
-            style={vertical ? { ...flushHandle, left: pin.offset } : { ...flushHandle, top: pin.offset }}
-          />
-        ))
-      ) : (
-        <Handle id="in" type="target" position={vertical ? Position.Top : Position.Left} style={flushHandle} />
-      )}
-      {outs.length > 0 ? (
-        outs.map((pin) => (
-          <Handle
-            key={pin.id}
-            id={pin.id}
-            type="source"
-            position={vertical ? Position.Bottom : Position.Right}
-            style={vertical ? { ...flushHandle, left: pin.offset } : { ...flushHandle, top: pin.offset }}
-          />
-        ))
-      ) : (
-        <Handle id="out" type="source" position={vertical ? Position.Bottom : Position.Right} style={flushHandle} />
-      )}
-    </>
-  );
-}
-
-export const PondNode = memo(function PondNode({ data }: NodeProps) {
+export const PondNode = memo(function PondNode({ data }: { data: Record<string, unknown> }) {
   const pondId = data.pondId as string;
   const vertical = !!data.vertical;
   const demandLines = (data.demandLines as string[] | undefined) ?? [];
   const bodyHeight = (data.bodyHeight as number | undefined) ?? POND_LR_COLLAPSED_H;
   const sidebarWidth = (data.sidebarWidth as number | undefined) ?? POND_LR_SIDEBAR_W;
-  const inPins = data.inPins as PcbPin[] | undefined;
-  const outPins = data.outPins as PcbPin[] | undefined;
 
   const pond = useLiveStore((s) => s.ponds[pondId]);
   const view = useLiveStore((s) => s.pondViews[pondId]);
   const info = useLiveStore((s) => s.pondInfo[pondId]);
   const rippleIds = useLiveStore((s) => s.pondRippleIds[pondId] ?? NO_RIPPLES);
   const isSelected = useLiveStore((s) => s.selectedPondId === pondId && !s.selectedRippleId);
-  const selectPond = useLiveStore((s) => s.selectPond);
   const selectorActive = useLiveStore((s) => s.selectorMode);
   const selecting = useLiveStore((s) => s.selectorMode && s.selectorPhase === 'select');
-  const inScope = useLiveStore((s) => s.selectorScope.includes(pondId));
-  const toggleSelect = useLiveStore((s) => s.toggleSelect);
+  const inScope = useLiveStore((s) => s.selectorMode && s.selectorScope.includes(pondId));
   const collapsed = useLiveStore((s) => !!s.collapsedPonds[pondId]);
-  const toggleCollapse = useLiveStore((s) => s.toggleCollapse);
-  const openDataViewer = useLiveStore((s) => s.openDataViewer);
-  const setHoveredPond = useLiveStore((s) => s.setHoveredPond);
 
   const { highlight, onPondContextMenu } = useCanvasContext();
   const [hovered, setHovered] = useState(false);
@@ -355,22 +256,17 @@ export const PondNode = memo(function PondNode({ data }: NodeProps) {
       : lineageFocused
         ? `1.25px solid ${isIdle ? 'rgba(6, 196, 230, 0.72)' : accent}`
         : !isIdle
-          ? `1.25px ${boundary ? 'dashed' : 'solid'} ${accent}b3`
+          ? `1.25px ${boundary ? 'dashed' : 'solid'} ${accent}c0`
           : hovered
             ? `1px ${boundary ? 'dashed' : 'solid'} rgba(203, 213, 225, 0.42)`
             : `1px ${boundary ? 'dashed' : 'solid'} rgba(203, 213, 225, 0.25)`;
 
-  const pinRim = lineageFocused || isSelected || highlighted ? THEME_BRAND : !isIdle ? accent : '#5a7186';
-
-  const boxShadow = highlighted
-    ? `0 0 0 3px ${THEME_BRAND}55`
+  // Unblurred focus ring only (zero Gaussian blur shadows so mobile GPU tiling stays fast).
+  const ringShadow = highlighted
+    ? `0 0 0 2px ${THEME_BRAND}88`
     : isSelected
-      ? `0 0 0 3px ${isIdle ? 'rgba(6, 196, 230, 0.22)' : `${accent}30`}, 0 8px 24px rgba(0, 0, 0, 0.55)`
-      : view.status === 'running' || app === 'running'
-        ? `inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 22px ${THEME_BRAND}24, 0 4px 16px rgba(0, 0, 0, 0.5)`
-        : view.status === 'failed'
-          ? `inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 0 20px ${THEME_DANGER}28, 0 4px 16px rgba(0, 0, 0, 0.5)`
-          : 'inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 4px 14px rgba(0, 0, 0, 0.55)';
+      ? `0 0 0 2px ${isIdle ? 'rgba(6, 196, 230, 0.35)' : `${accent}44`}`
+      : undefined;
 
   const showAppOpen = pond.isApp && !!info?.app;
   const showAppData = pond.isApp && !!info?.app && (info.app.records || info.app.media) && !!info.app.dataState;
@@ -388,7 +284,7 @@ export const PondNode = memo(function PondNode({ data }: NodeProps) {
           }
           onClick={(e) => {
             e.stopPropagation();
-            openDataViewer(pondId);
+            useLiveStore.getState().openDataViewer(pondId);
           }}
           style={actionBtn}
         >
@@ -419,7 +315,7 @@ export const PondNode = memo(function PondNode({ data }: NodeProps) {
           title="View data"
           onClick={(e) => {
             e.stopPropagation();
-            openDataViewer(pondId);
+            useLiveStore.getState().openDataViewer(pondId);
           }}
           style={actionBtn}
         >
@@ -515,12 +411,13 @@ export const PondNode = memo(function PondNode({ data }: NodeProps) {
       className="ds-pond-node"
       onClick={(e) => {
         e.stopPropagation();
-        if (selecting) toggleSelect(pondId);
-        else if (!selectorActive) selectPond(pondId);
+        const st = useLiveStore.getState();
+        if (selecting) st.toggleSelect(pondId);
+        else if (!selectorActive) st.selectPond(pondId);
       }}
       onDoubleClick={(e) => {
         e.stopPropagation();
-        if (canExpandRipples && !selectorActive) toggleCollapse(pondId);
+        if (canExpandRipples && !selectorActive) useLiveStore.getState().toggleCollapse(pondId);
       }}
       onContextMenu={(e) => {
         if (selectorActive) return;
@@ -531,12 +428,13 @@ export const PondNode = memo(function PondNode({ data }: NodeProps) {
       onPointerEnter={(e) => {
         if (e.pointerType !== 'mouse') return;
         setHovered(true);
-        setHoveredPond(pondId);
+        useLiveStore.getState().setHoveredPond(pondId);
       }}
       onPointerLeave={(e) => {
         if (e.pointerType !== 'mouse') return;
         setHovered(false);
-        if (useLiveStore.getState().hoveredPondId === pondId) setHoveredPond(null);
+        const st = useLiveStore.getState();
+        if (st.hoveredPondId === pondId) st.setHoveredPond(null);
       }}
       style={{
         width: '100%',
@@ -544,300 +442,290 @@ export const PondNode = memo(function PondNode({ data }: NodeProps) {
         border: cardBorder,
         borderRadius: 7,
         background: '#0d1118',
-        boxShadow,
+        boxShadow: ringShadow,
         cursor: 'pointer',
         position: 'relative',
         boxSizing: 'border-box',
         userSelect: 'none',
-        overflow: 'visible',
+        overflow: 'hidden',
+        contain: 'layout style paint',
         fontFamily: SANS,
         opacity: dimmed ? 0.28 : 1,
-        transition: 'opacity 140ms ease, border-color 140ms ease, box-shadow 140ms ease',
       }}
     >
-      {/* Inner clipped IC package surface (keeps outer circular copper pin pads unclipped) */}
-      <div style={{ position: 'absolute', inset: 0, borderRadius: 6, overflow: 'hidden' }}>
-        {/* Left 3px semantic accent bar for non-idle or rebuild-pending Ponds */}
-        {(!isIdle || rebuildPending) && (
+      {/* Left 3px semantic accent bar for non-idle or rebuild-pending Ponds */}
+      {(!isIdle || rebuildPending) && (
+        <div
+          style={{
+            position: 'absolute',
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: 3,
+            background: isIdle && rebuildPending ? THEME_AMBER : accent,
+            zIndex: 3,
+          }}
+        />
+      )}
+
+      {vertical ? (
+        /* ─── VERTICAL (TB) POND ANATOMY: top bar + downward-expanding Ripple bay ─── */
+        <>
           <div
             style={{
               position: 'absolute',
-              left: 0,
               top: 0,
-              bottom: 0,
-              width: 3,
-              background: isIdle && rebuildPending ? THEME_AMBER : accent,
-              zIndex: 3,
+              left: 0,
+              right: 0,
+              height: canExpandRipples ? POND_TB_HEADER_H : bodyHeight,
+              padding: '8px 10px 10px 12px',
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              background: '#171d27',
+              borderBottom: canExpandRipples ? '1px solid rgba(203, 213, 225, 0.14)' : 'none',
+              boxSizing: 'border-box',
             }}
-          />
-        )}
-
-        {vertical ? (
-          /* ─── VERTICAL (TB) POND ANATOMY: top bar + downward-expanding Ripple bay ─── */
-          <>
-            <div
-              style={{
-                position: 'absolute',
-                top: 0,
-                left: 0,
-                right: 0,
-                height: canExpandRipples ? POND_TB_HEADER_H : bodyHeight,
-                padding: '8px 10px 10px 12px',
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: 'space-between',
-                background: '#171d27',
-                borderBottom: canExpandRipples ? '1px solid rgba(203, 213, 225, 0.14)' : 'none',
-                boxSizing: 'border-box',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                {titleIdentity}
-                {actionButtons}
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                {statusIndicator}
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontFamily: MONO, fontSize: 10.5, color: '#7e8ea3', flexShrink: 0 }}>
-                  {info && !pond.isSpout && <span>v{info.version}</span>}
-                  {info && !pond.isSpout && <span style={{ color: '#475569' }}>·</span>}
-                  <span title={view.endF ? 'Data freshness age' : 'No completed run yet'} style={{ color: '#94a3b8' }}>
-                    <FreshnessAge ts={view.endF} />
-                  </span>
-                </span>
-              </div>
-            </div>
-
-            {canExpandRipples && (
-              <>
-                <div
-                  style={{
-                    position: 'absolute',
-                    top: POND_TB_HEADER_H,
-                    left: 0,
-                    right: 0,
-                    height: Math.max(0, bodyHeight - POND_TB_HEADER_H),
-                    background: '#0d1118',
-                    padding: collapsed ? '14px 12px 6px' : 0,
-                    boxSizing: 'border-box',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  {collapsed && <RippleDots rippleIds={rippleIds} orientation="horizontal" />}
-                </div>
-
-                {/* Centered expand/collapse handle straddling the horizontal seam (expands downwards) */}
-                <button
-                  type="button"
-                  title={isExpanded ? 'Collapse ripples' : `Expand ${rippleIds.length} ripple${rippleIds.length === 1 ? '' : 's'}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleCollapse(pondId);
-                  }}
-                  style={{
-                    position: 'absolute',
-                    top: POND_TB_HEADER_H - 12,
-                    left: '50%',
-                    transform: 'translateX(-50%)',
-                    width: 34,
-                    height: 22,
-                    borderRadius: 11,
-                    border: '1px solid rgba(203, 213, 225, 0.34)',
-                    background: '#1c2433',
-                    color: '#e2e8f0',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    cursor: 'pointer',
-                    padding: 0,
-                    zIndex: 4,
-                    boxShadow: '0 0 0 3px #0d1118',
-                  }}
-                >
-                  <ChevronIcon dir={isExpanded ? 'up' : 'down'} size={12} />
-                </button>
-              </>
-            )}
-          </>
-        ) : (
-          /* ─── HORIZONTAL (LR) POND ANATOMY: top title+action strip + left indicator sidebar + right-expanding Ripple bay ─── */
-          <>
-            {/* Horizontal title bar across the top, with Table / App buttons docked top-right */}
-            <div
-              style={{
-                position: 'absolute',
-                top: 0,
-                left: 0,
-                right: 0,
-                height: POND_LR_TITLE_H,
-                padding: '0 8px 0 12px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 6,
-                background: '#19202c',
-                borderBottom: '1px solid rgba(203, 213, 225, 0.13)',
-                boxSizing: 'border-box',
-              }}
-            >
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
               {titleIdentity}
               {actionButtons}
             </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              {statusIndicator}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontFamily: MONO, fontSize: 10.5, color: '#7e8ea3', flexShrink: 0 }}>
+                {info && !pond.isSpout && <span>v{info.version}</span>}
+                {info && !pond.isSpout && <span style={{ color: '#475569' }}>·</span>}
+                <span title={view.endF ? 'Data freshness age' : 'No completed run yet'} style={{ color: '#94a3b8' }}>
+                  <FreshnessAge ts={view.endF} />
+                </span>
+              </span>
+            </div>
+          </div>
 
-            {canExpandRipples ? (
-              <>
-                {/* Left vertical sidebar: snug to content (status, version, freshness) */}
-                <div
-                  style={{
-                    position: 'absolute',
-                    top: POND_LR_TITLE_H,
-                    left: 0,
-                    width: sidebarWidth,
-                    height: lrBodyH,
-                    padding: '10px 15px 10px 10px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'center',
-                    gap: 4,
-                    background: '#141a24',
-                    borderRight: '1px solid rgba(203, 213, 225, 0.13)',
-                    boxSizing: 'border-box',
-                  }}
-                >
-                  {statusIndicator}
-                  {info && !pond.isSpout && (
-                    <span style={{ fontFamily: MONO, fontSize: 10.5, color: '#7e8ea3', lineHeight: 1.2, whiteSpace: 'nowrap' }}>
-                      v{info.version}
-                    </span>
-                  )}
-                  <span
-                    title={view.endF ? 'Data freshness age' : 'No completed run yet'}
-                    style={{ fontFamily: MONO, fontSize: 10.5, color: '#94a3b8', lineHeight: 1.2, whiteSpace: 'nowrap' }}
-                  >
-                    <FreshnessAge ts={view.endF} />
-                  </span>
-                </div>
+          {canExpandRipples && (
+            <>
+              <div
+                style={{
+                  position: 'absolute',
+                  top: POND_TB_HEADER_H,
+                  left: 0,
+                  right: 0,
+                  height: Math.max(0, bodyHeight - POND_TB_HEADER_H),
+                  background: '#0d1118',
+                  padding: collapsed ? '14px 12px 6px' : 0,
+                  boxSizing: 'border-box',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                {collapsed && <RippleDots rippleIds={rippleIds} orientation="horizontal" />}
+              </div>
 
-                {/* Right Ripple bay (recessed): vertical-first dots when collapsed; expands RIGHT when open */}
-                <div
-                  style={{
-                    position: 'absolute',
-                    top: POND_LR_TITLE_H,
-                    left: sidebarWidth,
-                    right: 0,
-                    height: lrBodyH,
-                    background: '#0d1118',
-                    padding: collapsed ? '10px 10px 10px 20px' : 0,
-                    boxSizing: 'border-box',
-                  }}
-                >
-                  {collapsed && <RippleDots rippleIds={rippleIds} orientation="vertical" />}
-                </div>
+              {/* Centered expand/collapse handle straddling the horizontal seam */}
+              <button
+                type="button"
+                title={isExpanded ? 'Collapse ripples' : `Expand ${rippleIds.length} ripple${rippleIds.length === 1 ? '' : 's'}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  useLiveStore.getState().toggleCollapse(pondId);
+                }}
+                style={{
+                  position: 'absolute',
+                  top: POND_TB_HEADER_H - 12,
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  width: 34,
+                  height: 22,
+                  borderRadius: 11,
+                  border: '1px solid rgba(203, 213, 225, 0.34)',
+                  background: '#1c2433',
+                  color: '#e2e8f0',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  padding: 0,
+                  zIndex: 4,
+                  outline: '3px solid #0d1118',
+                }}
+              >
+                <ChevronIcon dir={isExpanded ? 'up' : 'down'} size={12} />
+              </button>
+            </>
+          )}
+        </>
+      ) : (
+        /* ─── HORIZONTAL (LR) POND ANATOMY: top title+action strip + left indicator sidebar + right-expanding Ripple bay ─── */
+        <>
+          <div
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              height: POND_LR_TITLE_H,
+              padding: '0 8px 0 12px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+              background: '#19202c',
+              borderBottom: '1px solid rgba(203, 213, 225, 0.13)',
+              boxSizing: 'border-box',
+            }}
+          >
+            {titleIdentity}
+            {actionButtons}
+          </div>
 
-                {/* Expand/collapse handle anchored on the vertical sidebar divider (expands right, never jumps) */}
-                <button
-                  type="button"
-                  title={isExpanded ? 'Collapse ripples' : `Expand ${rippleIds.length} ripple${rippleIds.length === 1 ? '' : 's'}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleCollapse(pondId);
-                  }}
-                  style={{
-                    position: 'absolute',
-                    top: POND_LR_TITLE_H + lrBodyH / 2 - 14,
-                    left: sidebarWidth - 11,
-                    width: 22,
-                    height: 28,
-                    borderRadius: 11,
-                    border: '1px solid rgba(203, 213, 225, 0.34)',
-                    background: '#1c2433',
-                    color: '#e2e8f0',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    cursor: 'pointer',
-                    padding: 0,
-                    zIndex: 4,
-                    boxShadow: '0 0 0 3px #0d1118',
-                  }}
-                >
-                  <ChevronIcon dir={isExpanded ? 'left' : 'right'} size={12} />
-                </button>
-              </>
-            ) : (
-              /* Non-ripple Pond (App, Spout, Draw, Copy): clean vertical body below title strip */
+          {canExpandRipples ? (
+            <>
               <div
                 style={{
                   position: 'absolute',
                   top: POND_LR_TITLE_H,
                   left: 0,
-                  right: 0,
+                  width: sidebarWidth,
                   height: lrBodyH,
-                  padding: '10px 12px',
+                  padding: '10px 15px 10px 10px',
                   display: 'flex',
                   flexDirection: 'column',
                   justifyContent: 'center',
                   gap: 4,
                   background: '#141a24',
+                  borderRight: '1px solid rgba(203, 213, 225, 0.13)',
                   boxSizing: 'border-box',
                 }}
               >
                 {statusIndicator}
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontFamily: MONO, fontSize: 10.5, color: '#7e8ea3' }}>
-                  {info && !pond.isSpout && <span>v{info.version}</span>}
-                  {info && !pond.isSpout && <span style={{ color: '#475569' }}>·</span>}
-                  <span style={{ color: '#94a3b8' }}>
-                    <FreshnessAge ts={view.endF} />
+                {info && !pond.isSpout && (
+                  <span style={{ fontFamily: MONO, fontSize: 10.5, color: '#7e8ea3', lineHeight: 1.2, whiteSpace: 'nowrap' }}>
+                    v{info.version}
                   </span>
+                )}
+                <span
+                  title={view.endF ? 'Data freshness age' : 'No completed run yet'}
+                  style={{ fontFamily: MONO, fontSize: 10.5, color: '#94a3b8', lineHeight: 1.2, whiteSpace: 'nowrap' }}
+                >
+                  <FreshnessAge ts={view.endF} />
                 </span>
               </div>
-            )}
-          </>
-        )}
 
-        {/* Recurring Refreshes & Taps footer strip */}
-        {demandLines.length > 0 && (
-          <div
-            title={demandLines.join('\n')}
-            style={{
-              position: 'absolute',
-              left: 0,
-              right: 0,
-              bottom: 0,
-              height: demandStripHeight(demandLines.length),
-              boxSizing: 'border-box',
-              padding: `${STRIP_PAD}px 12px`,
-              borderTop: '1px solid rgba(163, 230, 53, 0.22)',
-              background: 'rgba(163, 230, 53, 0.06)',
-            }}
-          >
-            {demandLines.map((line) => (
               <div
-                key={line}
                 style={{
-                  height: STRIP_LINE_H,
-                  lineHeight: `${STRIP_LINE_H}px`,
-                  fontSize: 10.5,
-                  fontWeight: 500,
-                  color: '#bef264',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
+                  position: 'absolute',
+                  top: POND_LR_TITLE_H,
+                  left: sidebarWidth,
+                  right: 0,
+                  height: lrBodyH,
+                  background: '#0d1118',
+                  padding: collapsed ? '10px 10px 10px 20px' : 0,
+                  boxSizing: 'border-box',
                 }}
               >
-                <span style={{ width: 5, height: 5, borderRadius: '50%', background: THEME_DEMAND, flexShrink: 0 }} />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{line}</span>
+                {collapsed && <RippleDots rippleIds={rippleIds} orientation="vertical" />}
               </div>
-            ))}
-          </div>
-        )}
-      </div>
 
-      <PcbPinPads inPins={inPins} outPins={outPins} vertical={vertical} rimColor={pinRim} />
+              <button
+                type="button"
+                title={isExpanded ? 'Collapse ripples' : `Expand ${rippleIds.length} ripple${rippleIds.length === 1 ? '' : 's'}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  useLiveStore.getState().toggleCollapse(pondId);
+                }}
+                style={{
+                  position: 'absolute',
+                  top: POND_LR_TITLE_H + lrBodyH / 2 - 14,
+                  left: sidebarWidth - 11,
+                  width: 22,
+                  height: 28,
+                  borderRadius: 11,
+                  border: '1px solid rgba(203, 213, 225, 0.34)',
+                  background: '#1c2433',
+                  color: '#e2e8f0',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  padding: 0,
+                  zIndex: 4,
+                  outline: '3px solid #0d1118',
+                }}
+              >
+                <ChevronIcon dir={isExpanded ? 'left' : 'right'} size={12} />
+              </button>
+            </>
+          ) : (
+            <div
+              style={{
+                position: 'absolute',
+                top: POND_LR_TITLE_H,
+                left: 0,
+                right: 0,
+                height: lrBodyH,
+                padding: '10px 12px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'center',
+                gap: 4,
+                background: '#141a24',
+                boxSizing: 'border-box',
+              }}
+            >
+              {statusIndicator}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontFamily: MONO, fontSize: 10.5, color: '#7e8ea3' }}>
+                {info && !pond.isSpout && <span>v{info.version}</span>}
+                {info && !pond.isSpout && <span style={{ color: '#475569' }}>·</span>}
+                <span style={{ color: '#94a3b8' }}>
+                  <FreshnessAge ts={view.endF} />
+                </span>
+              </span>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Recurring Refreshes & Taps footer strip */}
+      {demandLines.length > 0 && (
+        <div
+          title={demandLines.join('\n')}
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: demandStripHeight(demandLines.length),
+            boxSizing: 'border-box',
+            padding: `${STRIP_PAD}px 12px`,
+            borderTop: '1px solid rgba(163, 230, 53, 0.22)',
+            background: 'rgba(163, 230, 53, 0.06)',
+          }}
+        >
+          {demandLines.map((line) => (
+            <div
+              key={line}
+              style={{
+                height: STRIP_LINE_H,
+                lineHeight: `${STRIP_LINE_H}px`,
+                fontSize: 10.5,
+                fontWeight: 500,
+                color: '#bef264',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              <span style={{ width: 5, height: 5, borderRadius: '50%', background: THEME_DEMAND, flexShrink: 0 }} />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{line}</span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 });

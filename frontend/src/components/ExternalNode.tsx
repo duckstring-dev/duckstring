@@ -1,20 +1,15 @@
 'use client';
 
 import { memo } from 'react';
-import type { NodeProps } from '@xyflow/react';
 import { useLiveStore } from '@/lib/store';
 import { externalApp, externalLabel } from '@/lib/layout';
-import type { PcbPin } from '@/lib/pcb';
-import { PcbPinPads, TableIcon } from './PondNode';
+import { TableIcon } from './PondNode';
 
 const SANS = "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 const MONO = "ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace";
 
-export const ExternalNode = memo(function ExternalNode({ data }: NodeProps) {
+export const ExternalNode = memo(function ExternalNode({ data }: { data: Record<string, unknown> }) {
   const ext = data.external as string;
-  const vertical = data.vertical as boolean | undefined;
-  const outPins = data.outPins as PcbPin[] | undefined;
-  const openDataViewer = useLiveStore((s) => s.openDataViewer);
   const app = externalApp(ext);
 
   return (
@@ -35,6 +30,7 @@ export const ExternalNode = memo(function ExternalNode({ data }: NodeProps) {
         padding: '0 12px',
         fontFamily: SANS,
         userSelect: 'none',
+        contain: 'layout style paint',
       }}
     >
       {app && (
@@ -43,7 +39,7 @@ export const ExternalNode = memo(function ExternalNode({ data }: NodeProps) {
           title="View Records and Media"
           onClick={(e) => {
             e.stopPropagation();
-            openDataViewer(`${app.name}@${app.major}`);
+            useLiveStore.getState().openDataViewer(`${app.name}@${app.major}`);
           }}
           style={{
             position: 'absolute',
@@ -81,7 +77,6 @@ export const ExternalNode = memo(function ExternalNode({ data }: NodeProps) {
       <span style={{ color: '#64748b', fontSize: 10, fontFamily: MONO, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
         {app ? 'app data' : 'external'}
       </span>
-      <PcbPinPads outPins={outPins} vertical={vertical} rimColor="#526478" />
     </div>
   );
 });

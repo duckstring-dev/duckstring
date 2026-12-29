@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { ReactFlowProvider } from '@xyflow/react';
 import { useLiveStore } from '@/lib/store';
 import { BATCH_OPS, stripHashKey, type BatchOp } from '@/lib/api';
 import { useIsMobile, useIsShort } from '@/lib/useIsMobile';
@@ -346,6 +345,7 @@ export function App() {
   const appId = useSelectedApp();
   // The desktop bottom panel's saved state: the defaults while prerendered and hydrating, then what this browser
   // saved, until changed here.
+  const hydrated = useSyncExternalStore(noSubscription, () => true, () => false);
   const savedOpen = useSyncExternalStore(noSubscription, loadBottomOpen, () => true);
   const savedHeight = useSyncExternalStore(noSubscription, loadBottomHeight, () => 240);
   const [openChoice, setOpenChoice] = useState<boolean | null>(null);
@@ -420,6 +420,10 @@ export function App() {
     };
   }, [refresh]);
 
+  if (!hydrated) {
+    return <div className="ds-app" style={{ width: '100%', background: '#07090c' }} />;
+  }
+
   return (
     <div className="ds-app" style={{ display: 'flex', flexDirection: 'column', width: '100%', overflow: 'hidden', background: '#07090c', fontFamily: SANS }}>
       {needsKey && <KeyPrompt />}
@@ -427,11 +431,9 @@ export function App() {
       {isMobile && <TopBar />}
       <SelectorBanner />
       <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', flex: 1, minHeight: 0 }}>
-        <ReactFlowProvider>
-          <div style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
-            <DagCanvas />
-          </div>
-        </ReactFlowProvider>
+        <div style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+          <DagCanvas />
+        </div>
         <Sidebar mobile={isMobile} short={isShort && !isMobile} />
       </div>
       {isMobile ? (

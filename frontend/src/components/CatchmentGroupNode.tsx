@@ -1,11 +1,10 @@
 'use client';
 
 import { memo } from 'react';
-import { type NodeProps } from '@xyflow/react';
 
 const SANS = "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 
-export const CatchmentGroupNode = memo(function CatchmentGroupNode({ data }: NodeProps) {
+export const CatchmentGroupNode = memo(function CatchmentGroupNode({ data }: { data: Record<string, unknown> }) {
   const name = (data.name as string | null) ?? null;
   const reachable = data.reachable as boolean;
 
@@ -18,6 +17,7 @@ export const CatchmentGroupNode = memo(function CatchmentGroupNode({ data }: Nod
         borderRadius: 12,
         background: reachable ? 'rgba(255, 255, 255, 0.015)' : 'rgba(239, 68, 68, 0.04)',
         boxSizing: 'border-box',
+        contain: 'layout style',
         fontFamily: SANS,
       }}
     >

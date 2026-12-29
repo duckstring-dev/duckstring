@@ -16,20 +16,21 @@ body {
   height: 100dvh;
 }
 
-/* Edges are decorative (no click behavior), but React Flow wraps them in .nopan, which
-   swallows pan gestures that start on them — on a phone that's most of the screen's
-   midline. Make them transparent to pointers so the canvas pans from anywhere. */
-.react-flow__edge {
+/* Direct-DOM pan/zoom canvas: disable hit-testing on cards and pause animations
+   while actively dragging or pinching so panning stays compositor-only on phones. */
+.ds-canvas {
+  cursor: grab;
+}
+.ds-canvas[data-panning="true"] {
+  cursor: grabbing;
+}
+.ds-canvas[data-panning="true"] .ds-nodes-layer {
   pointer-events: none !important;
 }
 
-@keyframes ds-edge-flow {
-  from {
-    stroke-dashoffset: 18;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
+.ds-ctrl-btn:hover {
+  background-color: #1b2230 !important;
+  color: #ffffff !important;
 }
 
 @keyframes ds-pulse {
@@ -43,6 +44,7 @@ body {
 
 .ds-pulse-dot {
   animation: ds-pulse 1.5s ease-in-out infinite;
+  will-change: opacity;
 }
 
 .ds-ctx-item:hover {
@@ -63,27 +65,4 @@ body {
   .ds-sidebar select {
     min-height: 32px;
   }
-}
-
-/* React Flow zoom/fit controls — crisp dark PCB palette. */
-.react-flow {
-  --xy-controls-button-background-color: #121720;
-  --xy-controls-button-background-color-hover: #1b2230;
-  --xy-controls-button-color: #cbd5e1;
-  --xy-controls-button-color-hover: #ffffff;
-  --xy-controls-button-border-color: rgba(203, 213, 225, 0.12);
-}
-.react-flow__controls-button {
-  background-color: #121720 !important;
-  border-bottom: 1px solid rgba(203, 213, 225, 0.12) !important;
-  color: #cbd5e1 !important;
-}
-.react-flow__controls-button:hover {
-  background-color: #1b2230 !important;
-}
-.react-flow__controls-button svg {
-  fill: #cbd5e1 !important;
-  color: #cbd5e1 !important;
-  max-width: 14px;
-  max-height: 14px;
 }
