@@ -1223,7 +1223,7 @@ wheels = [
 
 [[package]]
 name = "duckstring"
-version = "0.11.0"
+version = "0.11.1"
 source = { virtual = "." }
 dependencies = [
     { name = "duckdb", version = "1.5.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -1360,7 +1360,7 @@ provides-extras = ["dbt", "lineage", "aws", "azure", "gcp", "databricks", "starr
 
 [[package]]
 name = "duckstring-trickle"
-version = "0.4.0"
+version = "0.4.1"
 source = { editable = "packages/trickle" }
 dependencies = [
     { name = "duckdb", version = "1.5.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
