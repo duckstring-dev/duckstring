@@ -99,24 +99,30 @@ def test_an_empty_poll_is_held_until_its_hold_ends(channel):
     assert JOB_HOLD_S * 0.9 <= time.monotonic() - started < JOB_HOLD_S + 1.0  # capped, whatever was asked
 
 
-def test_a_held_poll_is_released_by_a_job_and_never_takes_it(channel):
+def test_a_held_poll_is_released_by_a_job_and_never_takes_it(channel, monkeypatch):
     """The dead-Duck case: a poll held when the job is queued (here, one nobody reads further, as a killed
     Duck's would be) returns at once, empty. The job stays queued for the next poll."""
     url, app = channel
     held = {}
+    found_nothing = threading.Event()
+    take_jobs = app.state.driver.take_jobs
+
+    def taking(*args):
+        jobs = take_jobs(*args)
+        found_nothing.set()
+        return jobs
+
+    monkeypatch.setattr(app.state.driver, "take_jobs", taking)
 
     def poll():
-        started = time.monotonic()
         held["body"] = httpx.get(f"{url}/api/duck/src/1/jobs", params={"wait": 20.0}, timeout=10.0).json()
-        held["seconds"] = time.monotonic() - started
 
     t = threading.Thread(target=poll)
     t.start()
-    time.sleep(0.5)  # the poll is now held
+    assert found_nothing.wait(10)  # from here the poll is held: any job queued releases it
     app.state.driver.refresh_now("src@1")
-    t.join(timeout=5)
-    assert held["body"] == {"jobs": [], "wake": True}
-    assert held["seconds"] < 1.5, "a queued job must release the held poll, not wait out the hold"
+    t.join(timeout=10)
+    assert held["body"] == {"jobs": [], "wake": True}  # one that waited out its hold says "held"
     jobs = httpx.get(f"{url}/api/duck/src/1/jobs", timeout=10.0).json()["jobs"]
     assert jobs and jobs[0]["kind"] == "begin_run"
 

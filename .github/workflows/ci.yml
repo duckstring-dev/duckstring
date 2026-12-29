@@ -31,7 +31,8 @@ concurrency:
 jobs:
   # Duckstring's suite at both ends of what pyproject allows: the oldest Python with the oldest DuckDB, and the newest
   # of each. The Trickle engine's own suite (packages/trickle/tests) runs in the `trickle` job on the same two pairs.
-  # A test shares the runner with one per core, so it gets longer than the 5 s it has when run alone.
+  # `-n auto` is a worker per physical core: two on a runner. Four (`-n logical`) saved about a minute and failed tests
+  # that wait on real processes. Tests share the machine, so `--timeout` is the least any gets (tests/conftest.py).
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -47,7 +48,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: pip install -e packages/trickle -e .[dev] "${{ matrix.duckdb }}"
       - run: ruff check .
-      - run: pytest tests -n logical --dist worksteal --timeout=30 --durations=15
+      - run: pytest tests -n auto --dist worksteal --timeout=30 --durations=15
 
   # The Trickle engine on its own (packages/trickle, released as duckstring-trickle): no Duckstring
   # installed, so a stray import of its host fails here, on the DuckDB floor and the latest release.
@@ -66,7 +67,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: pip install -e packages/trickle "${{ matrix.duckdb }}" pytest pytest-timeout pytest-xdist sqlglot pyarrow
       - run: python -c "import importlib.util as u; assert u.find_spec('duckstring') is None"
-      - run: pytest -n logical --dist worksteal
+      - run: pytest -n auto --dist worksteal
         working-directory: packages/trickle
 
   # Real-backend egress: the Postgres CDC driver against an actual Postgres (the DuckDB-attached

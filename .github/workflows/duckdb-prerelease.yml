@@ -18,4 +18,4 @@ jobs:
       - run: pip install -e packages/trickle -e .[dev]
       - run: pip install --pre --upgrade duckdb
       - run: python -c "import duckdb; print(duckdb.__version__)"
-      - run: pytest -n logical --dist worksteal --timeout=30
+      - run: pytest -n auto --dist worksteal --timeout=30

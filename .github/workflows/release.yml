@@ -23,7 +23,7 @@ jobs:
           python-version: "3.13"
       - run: pip install -e packages/trickle -e .[dev]
       - run: ruff check .
-      - run: pytest -n logical --dist worksteal --timeout=30
+      - run: pytest -n auto --dist worksteal --timeout=30
 
   build:
     needs: test
