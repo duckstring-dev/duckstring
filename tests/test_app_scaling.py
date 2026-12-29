@@ -182,7 +182,8 @@ def test_the_catchment_serves_first_then_the_app_grows_on_its_own_compute(live):
     # Packed, instances elsewhere first: new requests go there, and the Catchment's empties and idles out.
     got = {httpx.get(f"{url}/apps/web/v1/where", timeout=30).json()["instance"] for _ in range(3)}
     assert "1" not in got and len(got) == 1
-    assert _wait(lambda: {r["where"] for r in _rows(url)["instances"]} == {"remote"}, timeout=30)
+    # (The other may idle out within the same poll: its last request was moments later.)
+    assert _wait(lambda: "catchment" not in {r["where"] for r in _rows(url)["instances"]}, timeout=30)
 
 
 def test_a_warm_floor_and_the_operators_count(live):
