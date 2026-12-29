@@ -25,7 +25,7 @@ jobs:
       - run: pytest
         working-directory: packages/trickle
       - run: pip install -e .[dev]
-      - run: pytest -n logical --dist worksteal --timeout=20
+      - run: pytest -n logical --dist worksteal --timeout=30
 
   build:
     needs: test

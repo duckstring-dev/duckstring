@@ -171,75 +171,74 @@ def test_where_a_sinks_changes_start(tmp_path):
     assert pond(ts(4), {"a": ts(3)})._position("a") == ts(5)  # no position: this Run's freshness
 
 
-@pytest.mark.timeout(20)  # a randomised simulation: about 5 s, more on a busy machine
-def test_sink_runs_at_random_positions_match_a_recompute(tmp_path):
+@pytest.mark.timeout(20)  # a randomised simulation: about 1.5 s a seed, more on a busy machine
+@pytest.mark.parametrize("seed", range(4))
+def test_sink_runs_at_random_positions_match_a_recompute(tmp_path, seed):
     """Sources change and Sink Runs are dispatched in random orders: each Sink Run is stamped with the oldest of
     its Sources' freshness and reads each at its position. The builder's append, merge and aggregate outputs
     always equal a recompute at the positions, and an append output never holds a row twice."""
     from duckstring import agg
 
-    for seed in range(4):
-        rng = random.Random(seed)
-        root = tmp_path / str(seed)
-        root.mkdir()
-        pl = Pipeline(root)
-        outs = {o: duckdb.connect(str(root / f"{o}.duckdb")) for o in ("append", "merge", "agg")}
-        prices = {k: 10 for k in "abcd"}
-        end = {"fact": NEVER, "dim": NEVER}
-        changed = {"fact": NEVER, "dim": NEVER}
-        clock = ts(1)
-        prev_pos, prev_f = None, NEVER
-        for step in range(14):
+    rng = random.Random(seed)
+    root = tmp_path
+    pl = Pipeline(root)
+    outs = {o: duckdb.connect(str(root / f"{o}.duckdb")) for o in ("append", "merge", "agg")}
+    prices = {k: 10 for k in "abcd"}
+    end = {"fact": NEVER, "dim": NEVER}
+    changed = {"fact": NEVER, "dim": NEVER}
+    clock = ts(1)
+    prev_pos, prev_f = None, NEVER
+    for step in range(14):
+        clock += timedelta(minutes=1)
+        for src in rng.sample(["fact", "dim"], k=rng.randint(0, 2)):
+            if src == "fact":
+                rows = [(rng.choice("abcd"), rng.randint(1, 9)) for _ in range(rng.randint(0, 3))]
+                pl.facts(clock, rows)
+                if rows:
+                    changed["fact"] = clock
+            else:
+                if rng.random() < 0.6:
+                    prices[rng.choice("abcd")] += 1
+                    changed["dim"] = clock
+                pl.dim(clock, dict(prices))
+            end[src] = clock
             clock += timedelta(minutes=1)
-            for src in rng.sample(["fact", "dim"], k=rng.randint(0, 2)):
-                if src == "fact":
-                    rows = [(rng.choice("abcd"), rng.randint(1, 9)) for _ in range(rng.randint(0, 3))]
-                    pl.facts(clock, rows)
-                    if rows:
-                        changed["fact"] = clock
-                else:
-                    if rng.random() < 0.6:
-                        prices[rng.choice("abcd")] += 1
-                        changed["dim"] = clock
-                    pl.dim(clock, dict(prices))
-                end[src] = clock
-                clock += timedelta(minutes=1)
-            if NEVER in end.values():
-                continue
-            f = min(end.values())
-            if f <= prev_f:
-                continue
-            pos = dict(changed)
-            if rng.random() < 0.15:  # a Rebuild: everything from scratch
-                for con in outs.values():
-                    for t in [r[0] for r in con.sql("SELECT table_name FROM duckdb_tables()").fetchall()]:
-                        con.execute(f'DROP TABLE "{t}"')
-                    for v in [r[0] for r in con.sql("SELECT view_name FROM duckdb_views() WHERE NOT internal").fetchall()]:
-                        con.execute(f'DROP VIEW "{v}"')
-                prev_pos, prev_f = None, NEVER
-            for o, con in outs.items():
-                p = Pond("o", "1.0.0", con, root=root, source_majors={"fact": 1, "dim": 1}, f=f, previous_f=prev_f,
-                         read_positions=iso(pos), previous_positions=iso(prev_pos) if prev_pos else None)
-                j = p.trickle("fact.fact", p=1.0).join(p.trickle("dim.dim", p=1.0), on="k")
-                if o == "append":
-                    j.select("s0.id, s0.k, s0.qty, s1.price").append("o", pk="id")
-                elif o == "merge":
-                    j.select("s0.id, s0.k, s0.qty, s1.price").merge("o", pk="id")
-                else:
-                    j.aggregate(by="k", units=agg.sum("qty")).merge("o")
-            want = pl.recompute(pos)
-            for o in ("append", "merge"):
-                got = sorted(T.current_state(outs[o], "o").fetchall())
-                if o == "append":  # an append output freezes the price it saw; check the rows, once each
-                    assert [r[:3] for r in got] == [r[:3] for r in want], (seed, step, o)
-                else:
-                    assert got == want, (seed, step, o)
-            totals: dict = {}
-            for _id, k, qty, _price in want:
-                totals[k] = totals.get(k, 0) + qty
-            got = {k: int(u) for k, u in T.current_state(outs["agg"], "o").fetchall()}
-            assert got == totals, (seed, step, "agg")
-            prev_pos, prev_f = pos, f
+        if NEVER in end.values():
+            continue
+        f = min(end.values())
+        if f <= prev_f:
+            continue
+        pos = dict(changed)
+        if rng.random() < 0.15:  # a Rebuild: everything from scratch
+            for con in outs.values():
+                for t in [r[0] for r in con.sql("SELECT table_name FROM duckdb_tables()").fetchall()]:
+                    con.execute(f'DROP TABLE "{t}"')
+                for v in [r[0] for r in con.sql("SELECT view_name FROM duckdb_views() WHERE NOT internal").fetchall()]:
+                    con.execute(f'DROP VIEW "{v}"')
+            prev_pos, prev_f = None, NEVER
+        for o, con in outs.items():
+            p = Pond("o", "1.0.0", con, root=root, source_majors={"fact": 1, "dim": 1}, f=f, previous_f=prev_f,
+                     read_positions=iso(pos), previous_positions=iso(prev_pos) if prev_pos else None)
+            j = p.trickle("fact.fact", p=1.0).join(p.trickle("dim.dim", p=1.0), on="k")
+            if o == "append":
+                j.select("s0.id, s0.k, s0.qty, s1.price").append("o", pk="id")
+            elif o == "merge":
+                j.select("s0.id, s0.k, s0.qty, s1.price").merge("o", pk="id")
+            else:
+                j.aggregate(by="k", units=agg.sum("qty")).merge("o")
+        want = pl.recompute(pos)
+        for o in ("append", "merge"):
+            got = sorted(T.current_state(outs[o], "o").fetchall())
+            if o == "append":  # an append output freezes the price it saw; check the rows, once each
+                assert [r[:3] for r in got] == [r[:3] for r in want], (seed, step, o)
+            else:
+                assert got == want, (seed, step, o)
+        totals: dict = {}
+        for _id, k, qty, _price in want:
+            totals[k] = totals.get(k, 0) + qty
+        got = {k: int(u) for k, u in T.current_state(outs["agg"], "o").fetchall()}
+        assert got == totals, (seed, step, "agg")
+        prev_pos, prev_f = pos, f
 
 
 # ─── the Catchment: the job and the run history ─────────────────────────────────

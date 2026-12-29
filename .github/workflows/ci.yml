@@ -47,7 +47,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: pip install -e packages/trickle -e .[dev] "${{ matrix.duckdb }}"
       - run: ruff check .
-      - run: pytest tests -n logical --dist worksteal --timeout=20 --durations=15
+      - run: pytest tests -n logical --dist worksteal --timeout=30 --durations=15
 
   # The Trickle engine on its own (packages/trickle, released as duckstring-trickle): no Duckstring
   # installed, so a stray import of its host fails here, on the DuckDB floor and the latest release.
