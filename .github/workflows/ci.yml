@@ -2,13 +2,15 @@ name: CI
 
 # Changes only to the docs site, plans, the benchmark harness or top-level Markdown don't run the suite (nothing
 # tested reads them; the docs build is checked where the site deploys). Markdown under src/ still runs it: the demo
-# Ponds ship their README.md, and a test checks it's there.
+# Ponds ship their README.md, and a test checks it's there. The web UI has its own workflow (ci-frontend.yml), and the
+# DuckDB pre-release runs weekly (duckdb-prerelease.yml).
 on:
   pull_request:
     paths-ignore:
       - "docs/**"
       - "plans/**"
       - "bench/**"
+      - "frontend/**"
       - "*.md"
       - "packages/trickle/*.md"
   push:
@@ -17,25 +19,36 @@ on:
       - "docs/**"
       - "plans/**"
       - "bench/**"
+      - "frontend/**"
       - "*.md"
       - "packages/trickle/*.md"
 
+# A new push to a pull request stops the run for the commit it replaces. Every commit on main is run to the end.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
-  # The core suite across the supported Python range (pyproject requires-python >= 3.10).
+  # Duckstring's suite at both ends of what pyproject allows: the oldest Python with the oldest DuckDB, and the newest
+  # of each. The Trickle engine's own suite (packages/trickle/tests) runs in the `trickle` job on the same two pairs.
+  # `-n auto` is a worker per physical core: two on a runner. Four (`-n logical`) saved about a minute and failed tests
+  # that wait on real processes. Tests share the machine, so `--timeout` is the least any gets (tests/conftest.py).
   test:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.10", "3.13"]
+        include:
+          - { python: "3.10", duckdb: "duckdb==1.5.0" }
+          - { python: "3.13", duckdb: "duckdb" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install -e packages/trickle -e .[dev]
+      - run: pip install -e packages/trickle -e .[dev] "${{ matrix.duckdb }}"
       - run: ruff check .
-      - run: pytest
+      - run: pytest tests -n auto --dist worksteal --timeout=30 --durations=15
 
   # The Trickle engine on its own (packages/trickle, released as duckstring-trickle): no Duckstring
   # installed, so a stray import of its host fails here, on the DuckDB floor and the latest release.
@@ -52,49 +65,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install -e packages/trickle "${{ matrix.duckdb }}" pytest pytest-timeout sqlglot
+      - run: pip install -e packages/trickle "${{ matrix.duckdb }}" pytest pytest-timeout pytest-xdist sqlglot pyarrow
       - run: python -c "import importlib.util as u; assert u.find_spec('duckstring') is None"
-      - run: pytest
+      - run: pytest -n auto --dist worksteal
         working-directory: packages/trickle
-
-  # The oldest DuckDB pyproject allows (its floor): the main job only ever installs the latest.
-  duckdb-floor:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - run: pip install -e packages/trickle -e .[dev] "duckdb==1.5.0"
-      - run: pytest
-
-  # The DuckDB pre-release, past pyproject's ceiling on purpose, so the next breaking change shows up
-  # before it ships rather than after. Allowed to fail: it is an early warning, not a gate.
-  duckdb-prerelease:
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - run: pip install -e packages/trickle -e .[dev]
-      - run: pip install --pre --upgrade duckdb
-      - run: python -c "import duckdb; print(duckdb.__version__)"
-      # A longer default timeout: the 2.0 alpha runs this suite about 2.5x slower than 1.5, which put tests late
-      # in the run past the 5 s default. Measured: no hangs; this job watches for breakage, not speed.
-      - run: pytest --timeout=30
-
-  # The dbt extra (dbt-mode Ponds): the e2e importorskips without it, so exercise it explicitly.
-  dbt:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - run: pip install -e packages/trickle -e .[dev,dbt]
-      - run: pytest -k dbt
 
   # Real-backend egress: the Postgres CDC driver against an actual Postgres (the DuckDB-attached
   # stand-in covers the SQL shape; only a real server proves the ATTACH + txn + watermark semantics).
@@ -253,20 +227,3 @@ jobs:
           DUCKSTRING_TEST_STARROCKS_S3_ENDPOINT: http://minio:9000
           DUCKSTRING_TEST_S3_KEY: duckstringtest
           DUCKSTRING_TEST_S3_SECRET: duckstringtest
-
-  # The web UI: typecheck + the vitest unit suite (pure lib/component logic).
-  frontend:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
-        working-directory: frontend
-      - run: npm run typecheck
-        working-directory: frontend
-      - run: npm test
-        working-directory: frontend

@@ -1,0 +1,21 @@
+name: DuckDB pre-release
+
+# The suite on the DuckDB pre-release, past pyproject's ceiling on purpose, so the next breaking change shows up before
+# it ships rather than after. An early warning, so it runs weekly (and on request) instead of on every change.
+on:
+  schedule:
+    - cron: "0 18 * * 0"
+  workflow_dispatch:
+
+jobs:
+  duckdb-prerelease:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e packages/trickle -e .[dev]
+      - run: pip install --pre --upgrade duckdb
+      - run: python -c "import duckdb; print(duckdb.__version__)"
+      - run: pytest -n auto --dist worksteal --timeout=30

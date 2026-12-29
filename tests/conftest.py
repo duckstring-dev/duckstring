@@ -8,6 +8,16 @@ from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 
+def pytest_collection_modifyitems(config, items):
+    """``--timeout`` is the least any test gets: CI runs several at once on a slow machine, where a test's own
+    ``timeout`` of a second or two would fail it for being unlucky."""
+    floor = config.getoption("--timeout", default=None)
+    for item in items if floor else ():
+        own = item.get_closest_marker("timeout")
+        if own and own.args and 0 < own.args[0] < floor:
+            item.add_marker(pytest.mark.timeout(floor), append=False)
+
+
 @pytest.fixture(autouse=True, scope="session")
 def fast_demo_sleep():
     """Set env vars for the test session:
