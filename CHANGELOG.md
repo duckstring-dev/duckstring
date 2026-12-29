@@ -2,8 +2,14 @@
 
 Notable changes per release. Versions before 0.5.0 are recorded in the git history and the `v*` tags.
 
-## Unreleased
+## 0.11.1 — 2026-12-29
 
+A smoother canvas, a command to get a Pond's code back, and a tested ceiling on DuckDB. Works with
+`duckstring-trickle` 0.4.0 or 0.4.1.
+
+- **The canvas stays smooth with many Ponds**: the pipeline is painted as one picture instead of an element per Pond,
+  so panning and zooming no longer slow down as a Catchment grows, on phones too. Hovering a Pond still shows its full
+  name, a failed Pond's error and what each button does.
 - **`duckstring pond pull`**: downloads a deployed Pond's code as a project to work on, without its data: what its
   deploy uploaded, for the version its line runs or any other still on the Catchment. `--all` pulls every Pond.
   Served by `GET /api/ponds/{name}/source` (full key). Before, the only way to get a Pond's code back was
@@ -13,7 +19,8 @@ Notable changes per release. Versions before 0.5.0 are recorded in the git histo
   budget and left Apps almost nothing, and on 1 GB it didn't fit, so an App with Records refused to start.
   `catchment records --memory` still sets it.
 - **DuckDB is limited to 1.5 and 2.0** (`duckdb>=1.5,<2.1`, before `<3`): a new DuckDB minor release is added once
-  Duckstring has been tested on it, where before an install could pick it up first.
+  Duckstring has been tested on it, where before an install could pick it up first. Trickle 0.4.1 has the same limit
+  and no other change.
 
 ## 0.11.0 — 2026-12-22
 
